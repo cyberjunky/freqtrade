@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -40,12 +41,24 @@ def test_history_page_bypasses_live_book():
 
 def test_live_request_still_served_from_book():
     up, book = FakeUpstream(), CandleBook()
-    book.seed("BTC-USDT", "5m", [["9000", "2", "2", "2", "2", "2", "2", "2", "2"]])
+    now = str(int(time.time() * 1000) // 300_000 * 300_000)
+    book.seed("BTC-USDT", "5m", [[now, "2", "2", "2", "2", "2", "2", "2", "2"]])
+    app = make_app(upstream=up, cache=TTLCache(), book=book, feed=None)
+    status, body = asyncio.run(_get(app, "/api/v1/market/candles?instId=BTC-USDT&bar=5m&limit=5"))
+    assert status == 200
+    assert body["data"][0][0] == now
+    assert up.calls == []
+
+
+def test_stale_book_is_reseeded_not_served():
+    # WS feed stopped updating the key: the old candles must not be served
+    up, book = FakeUpstream(), CandleBook()
+    book.seed("BTC-USDT", "5m", [["1000", "2", "2", "2", "2", "2", "2", "2", "2"]])
     app = make_app(upstream=up, cache=TTLCache(), book=book, feed=None)
     status, body = asyncio.run(_get(app, "/api/v1/market/candles?instId=BTC-USDT&bar=5m&limit=5"))
     assert status == 200
     assert body["data"][0][0] == "9000"
-    assert up.calls == []
+    assert up.calls == ["instId=BTC-USDT&bar=5m&limit=5"]
 
 
 def test_cached_and_seed_requests_ask_for_uncompressed_bodies():

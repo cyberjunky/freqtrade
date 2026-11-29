@@ -99,9 +99,13 @@ class FeedManager:
         while not self._stopped:
             try:
                 if had_gap and self._on_reseed is not None:
-                    # Reseed from REST once so a WS gap cannot leave a hole.
-                    await self._on_reseed(inst_id, bar)
+                    # Reseed from REST once so a WS gap cannot leave a hole; a failed
+                    # reseed must not block the WS (the route reseeds stale keys).
                     had_gap = False
+                    try:
+                        await self._on_reseed(inst_id, bar)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("reseed %s %s failed: %s", inst_id, bar, exc)
                 ohlcv = await self._ex.watch_ohlcv(symbol, timeframe)
                 backoff = 1.0
                 if ohlcv:

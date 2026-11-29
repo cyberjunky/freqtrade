@@ -41,7 +41,7 @@ async def _run(args: argparse.Namespace) -> None:
     async def reseed(inst_id: str, bar: str) -> None:
         query = f"instId={inst_id}&bar={bar}&limit=300"
         status, _, body = await upstream.request(
-            "GET", MARKET_PREFIX + "candles", query
+            "GET", MARKET_PREFIX + "candles", query, headers={"Accept-Encoding": "identity"}
         )
         if status != 200:
             logger.warning("reseed %s %s failed: upstream %s", inst_id, bar, status)

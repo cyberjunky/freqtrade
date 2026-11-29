@@ -178,3 +178,11 @@ def test_trim_to_max_len():
     assert len(rows) == 3
     assert rows[0][0] == "1700001200000"
     assert rows[-1][0] == "1700000600000"
+
+
+def test_is_stale():
+    book = CandleBook()
+    assert book.is_stale("BTC-USDT", "5m", now_ms=0)  # empty
+    book.seed("BTC-USDT", "5m", [["600000", "1", "1", "1", "1", "1"]])
+    assert not book.is_stale("BTC-USDT", "5m", now_ms=600000 + 2 * 300000)
+    assert book.is_stale("BTC-USDT", "5m", now_ms=600000 + 2 * 300000 + 1)

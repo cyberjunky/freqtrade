@@ -136,6 +136,18 @@ class CandleBook:
     def has(self, inst_id: str, bar: str) -> bool:
         return bool(self._books.get((inst_id, bar)))
 
+    def is_stale(self, inst_id: str, bar: str, now_ms: float | None = None) -> bool:
+        """True when the book is empty or its newest candle is over two bars old."""
+        book = self._books.get((inst_id, bar))
+        if not book:
+            return True
+        try:
+            span_ms = bar_to_seconds(bar) * 1000
+        except ValueError:
+            return False
+        now = time.time() * 1000 if now_ms is None else now_ms
+        return now - max(book) > 2 * span_ms
+
     def keys(self) -> list[tuple[str, str]]:
         return list(self._books)
 

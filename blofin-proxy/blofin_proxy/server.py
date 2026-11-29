@@ -95,7 +95,7 @@ async def _cached_get(request: web.Request, ttl: float) -> web.Response:
 
 
 async def candles(request: web.Request) -> web.Response:
-    """WS-fed candles; on a cold key, seed from REST and start the watcher."""
+    """WS-fed candles; on a cold or stale key, seed from REST and (re)start the watcher."""
     app = request.app
     book: CandleBook = app["book"]
     cache: TTLCache = app["cache"]
@@ -116,8 +116,8 @@ async def candles(request: web.Request) -> web.Response:
         # history page: the WS book only holds recent rows
         return await _cached_get(request, 300.0)
 
-    rows = book.rest_rows(inst_id, bar, limit)
-    if not rows:
+    if book.is_stale(inst_id, bar):
+        # cold key, or the WS feed stopped updating it: never serve old candles
         try:
             seed_ttl = max(5.0, bar_to_seconds(bar) / 4)
         except ValueError:
@@ -143,7 +143,7 @@ async def candles(request: web.Request) -> web.Response:
 
         data = await cache.get_or_fetch("seed:" + request.path_qs, seed_ttl, fetch_seed)
         book.seed(inst_id, bar, data)
-        rows = book.rest_rows(inst_id, bar, limit)
+    rows = book.rest_rows(inst_id, bar, limit)
 
     if feed is not None:
         await feed.ensure_candles(inst_id, bar)
