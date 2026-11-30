@@ -73,7 +73,11 @@ def init_db(db_url: str) -> None:
             }
         )
 
-    if db_url.startswith("sqlite:///"):
+    in_memory = ":memory:" in db_url or "mode=memory" in db_url
+    if db_url.startswith("sqlite:///") and not in_memory:
+        # (An in-memory database written as a file URL, e.g.
+        # sqlite:///file:x?mode=memory&cache=shared&uri=true, gets SQLAlchemy's
+        # SingletonThreadPool, which refuses these pool arguments.)
         # File-backed SQLite keeps SQLAlchemy's default QueuePool: 5
         # connections plus 10 overflow. The bot loop, the API server and the
         # RPC threads all draw from it, so a slow exchange cycle (retries

@@ -42,6 +42,20 @@ def test_init_custom_db_url(default_conf, tmp_path):
     assert r.first() == ("wal",)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "sqlite:///file:replaydb?mode=memory&cache=shared&uri=true",
+        "sqlite:///:memory:",
+    ],
+)
+def test_init_in_memory_file_url(url):
+    # an in-memory database written as a file URL gets SQLAlchemy's SingletonThreadPool;
+    # the file-backed pool settings must not be passed to it (they raise a TypeError)
+    init_db(url)
+    assert Trade.session.execute(text("SELECT 1")).first() == (1,)
+
+
 def test_init_invalid_db_url():
     # Update path to a value other than default, but still in-memory
     with pytest.raises(OperationalException, match=r".*no valid database URL*"):
