@@ -663,3 +663,23 @@ def test_informative_decorator_cache(mocker, default_conf_usdt, runmode, expecte
     assert strategy.informative_counter["ETH/USDT:USDT", "1h"] == expected[9]
     # A permanently NaN column must not turn every cache lookup into a miss
     assert strategy.informative_counter["ADA/USDT:USDT", "1h"] == expected[11]
+
+
+@pytest.mark.parametrize("hours_back,filled", [(10, True), (40, False)])
+def test_merge_informative_pair_no_close_in_window(hours_back, filled):
+    # A few hours of 1m candles with no 1d candle closing inside them:
+    # use the last closed 1d candle, unless it is stale.
+    start = pd.Timestamp("2022-11-28 09:44", tz="UTC")
+    data = generate_test_data("1m", 380, start)
+    informative = generate_test_data("1d", 30, "2022-10-29")
+    informative = informative[informative["date"] < start - pd.Timedelta(hours=hours_back)]
+
+    result = merge_informative_pair(data, informative, "1m", "1d", ffill=True)
+
+    assert len(result) == len(data)
+    if filled:
+        assert result["date_1d"].notnull().all()
+        assert (result["date_1d"] == pd.Timestamp("2022-11-27", tz="UTC")).all()
+        assert (result["close_1d"] == informative["close"].iloc[-1]).all()
+    else:
+        assert result["date_1d"].isnull().all()

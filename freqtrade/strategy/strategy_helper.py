@@ -11,6 +11,7 @@ class _PreparedInformative:
 
     dataframe: pd.DataFrame
     date_merge: str
+    timeframe_inf: str | None = None
 
 
 def _prepare_informative_pair(
@@ -64,7 +65,14 @@ def _prepare_informative_pair(
         date_merge = f"{date_merge_column}_{suffix}"
         informative.columns = [f"{col}_{suffix}" for col in informative.columns]
 
-    return _PreparedInformative(informative, date_merge)
+    return _PreparedInformative(informative, date_merge, timeframe_inf)
+
+
+def _next_date_merge(date_merge: pd.Timestamp, timeframe_inf: str) -> pd.Timestamp:
+    """date_merge of the informative candle following the one with this date_merge."""
+    if timeframe_inf == "1M":
+        return date_merge + pd.offsets.MonthEnd(1)  # keeps the time of day
+    return date_merge + pd.to_timedelta(timeframe_to_minutes(timeframe_inf), "m")
 
 
 def _merge_prepared_informative_pair(
@@ -105,6 +113,18 @@ def _merge_prepared_informative_pair(
                     dataframe.loc[: first_valid_idx - 1] = dataframe.loc[
                         : first_valid_idx - 1
                     ].fillna(matching_informative_raws.iloc[-1])
+            elif prepared.timeframe_inf:
+                # No informative candle closes inside the dataframe (e.g. 1d on a few hours
+                # of 1m candles). Use the last closed informative candle before the start,
+                # but only if it is still the current one there (the next one closes after
+                # the start) - stale informative data stays NaN.
+                first_date = dataframe.at[0, "date"]
+                before = informative[informative[date_merge] < first_date]
+                if not before.empty:
+                    last = before.iloc[-1]
+                    next_merge = _next_date_merge(last[date_merge], prepared.timeframe_inf)
+                    if next_merge > first_date:
+                        dataframe = dataframe.fillna(last)
     else:
         dataframe = pd.merge(
             dataframe, informative, left_on="date", right_on=date_merge, how="left"

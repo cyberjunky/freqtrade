@@ -329,7 +329,7 @@ def _create_and_merge_informative_pair(
     if cache_enabled:
         dataframe = _merge_prepared_informative_pair(
             dataframe,
-            _PreparedInformative(inf_dataframe, _INFORMATIVE_DATE_MERGE),
+            _PreparedInformative(inf_dataframe, _INFORMATIVE_DATE_MERGE, timeframe1),
             ffill=inf_data.ffill,
         )
     else:
