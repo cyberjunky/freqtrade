@@ -13,6 +13,7 @@ module specialises the generic :class:`Exchange` for its quirks:
   whose direction can flip — this matches Freqtrade's trade model.
 """
 
+import asyncio
 import logging
 from datetime import datetime
 
@@ -31,7 +32,7 @@ from freqtrade.exceptions import (
 from freqtrade.exchange import Exchange
 from freqtrade.exchange.common import API_FETCH_ORDER_RETRY_COUNT, retrier, retrier_async
 from freqtrade.exchange.exchange_utils_timeframe import timeframe_to_msecs
-from freqtrade.util.datetime_helpers import dt_now, dt_ts
+from freqtrade.util.datetime_helpers import dt_from_ts, dt_now, dt_ts
 from freqtrade.exchange.exchange_types import (
     CcxtBalances,
     CcxtOrder,
@@ -39,7 +40,7 @@ from freqtrade.exchange.exchange_types import (
     LeverageTier,
     OHLCVResponse,
 )
-from freqtrade.misc import deep_merge_dicts
+from freqtrade.misc import chunks, deep_merge_dicts
 
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,48 @@ def _patch_ccxt_blofin_has() -> None:
 
 
 _patch_ccxt_blofin_has()
+
+
+def _suspicious_pages(sinces: list[int], pages: dict) -> list[int]:
+    """History pages to fetch again: failed ones, and empty ones between pages with data
+    (empty is normal before a pair's listing and at the very end, not in the middle)."""
+    with_data = [s for s in sinces if isinstance(pages.get(s), list) and pages[s]]
+    first, last = (with_data[0], with_data[-1]) if with_data else (0, 0)
+    return [
+        s
+        for s in sinces
+        if isinstance(pages[s], BaseException) or (not pages[s] and first < s < last)
+    ]
+
+
+def _check_history_pages(
+    label: str, sinces: list[int], pages: dict, one_call: int, end_ms: int, retries: int
+) -> None:
+    """Raise for pages that still failed, log an error for pages that stayed empty."""
+
+    def span(s: int) -> str:
+        to = dt_from_ts(min(s + one_call, end_ms))
+        return f"{dt_from_ts(s):%Y-%m-%d %H:%M} - {to:%Y-%m-%d %H:%M}"
+
+    bad = _suspicious_pages(sinces, pages)
+    failed = [s for s in bad if isinstance(pages[s], BaseException)]
+    empty = [s for s in bad if s not in failed]
+    if empty:
+        logger.error(
+            "%s: BloFin returned no candles for %s, between periods that have data. "
+            "The file will have a gap there.",
+            label,
+            ", ".join(span(s) for s in empty),
+        )
+    if failed:
+        first = pages[failed[0]]
+        msg = (
+            f"Could not download {label} candles for {', '.join(span(s) for s in failed)} "
+            f"after {retries} extra attempts: {first!r}. Nothing was left out silently - "
+            "run the download again."
+        )
+        logger.error(msg)
+        raise TemporaryError(msg) from (first if isinstance(first, Exception) else None)
 
 
 class Blofin(Exchange):
@@ -589,6 +632,72 @@ class Blofin(Exchange):
                     "(429 rate-limit / 403 challenge) — retrying with backoff."
                 ) from None
             raise TemporaryError(e) from e
+
+    # How often a failed or suspiciously empty history page is fetched again, one at a time,
+    # after the concurrent batch.
+    _HISTORY_PAGE_RETRIES = 3
+
+    async def _async_get_historic_ohlcv(
+        self,
+        pair: str,
+        timeframe: str,
+        since_ms: int,
+        candle_type: CandleType,
+        raise_: bool = False,
+        until_ms: int | None = None,
+    ) -> OHLCVResponse:
+        """
+        Download historic candles without silent gaps.
+
+        The base class fetches all pages at once and, when a page still fails after its retries,
+        only logs a warning and leaves that page out: the file then has a hole of exactly one page
+        (15 days of 15m candles) and the download still reports success. BloFin may also answer a
+        page with success but no candles. Here every page that failed, and every empty page
+        between pages with data, is fetched again one at a time. A page that keeps failing stops
+        the download (also with raise_=False) with the dates it misses: a file with a hole is
+        worse than no update. One that stays empty is logged as an error.
+        """
+        one_call = timeframe_to_msecs(timeframe) * self.ohlcv_candle_limit(
+            timeframe, candle_type, since_ms
+        )
+        end_ms = until_ms or dt_ts()
+        sinces = list(range(since_ms, end_ms, one_call))
+        pages: dict[int, list | BaseException] = {}
+        for batch in chunks(sinces, 100):
+            results = await asyncio.gather(
+                *(self._async_get_candle_history(pair, timeframe, candle_type, s) for s in batch),
+                return_exceptions=True,
+            )
+            for s, res in zip(batch, results, strict=True):
+                pages[s] = res if isinstance(res, BaseException) else res[3]
+
+        label = f"{pair} {timeframe} {candle_type}"
+        for attempt in range(1, self._HISTORY_PAGE_RETRIES + 1):
+            todo = _suspicious_pages(sinces, pages)
+            if not todo:
+                break
+            logger.warning(
+                "%s: %d history page(s) failed or came back empty, fetching again one at a time "
+                "(attempt %d/%d): %s",
+                label,
+                len(todo),
+                attempt,
+                self._HISTORY_PAGE_RETRIES,
+                ", ".join(dt_from_ts(s).strftime("%Y-%m-%d") for s in todo),
+            )
+            for s in todo:
+                try:
+                    res = await self._async_get_candle_history(pair, timeframe, candle_type, s)
+                    pages[s] = res[3]
+                except Exception as e:
+                    pages[s] = e
+
+        _check_history_pages(label, sinces, pages, one_call, end_ms, self._HISTORY_PAGE_RETRIES)
+        data = sorted(
+            (c for s in sinces if isinstance(pages[s], list) for c in pages[s]),  # type: ignore[union-attr]
+            key=lambda x: x[0],
+        )
+        return pair, timeframe, candle_type, data, self._drop_incomplete_candle(candle_type)
 
     @retrier_async
     async def _async_get_candle_history(

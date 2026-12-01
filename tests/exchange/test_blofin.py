@@ -1163,9 +1163,8 @@ async def test_blofin_spot_candles_use_spot_endpoint(default_conf, mocker):
     async def fake_request(path, api="public", method="GET", params=None, *a, **k):
         captured["path"] = path
         captured["params"] = params
-        return {"code": "0", "data": [
-            ["1780000900000", "61000", "61100", "60900", "61050", "494536", "494.536", "30176523.3", "1"],
-        ]}
+        row = ["1780000900000", "61000", "61100", "60900", "61050", "494536", "494.536"]
+        return {"code": "0", "data": [[*row, "30176523.3", "1"]]}
 
     exchange._api_async.request = fake_request
     _, _, _, data, _ = await exchange._async_get_candle_history(
@@ -1175,3 +1174,96 @@ async def test_blofin_spot_candles_use_spot_endpoint(default_conf, mocker):
     assert captured["params"]["instType"] == "SPOT"
     assert captured["params"]["instId"] == "BTC-USDT"
     assert data == [[1780000900000, 61000.0, 61100.0, 60900.0, 61050.0, 494.536]]
+
+
+# ─── historic download without silent gaps ───────────────────────────────
+
+
+def _page_fetcher(exchange, behaviour):
+    """Fake _async_get_candle_history: behaviour(since, call_no) -> candles list or exception."""
+    calls: dict[int, int] = {}
+
+    async def fetch(pair, timeframe, candle_type, since_ms=None, limit=None):
+        calls[since_ms] = calls.get(since_ms, 0) + 1
+        res = behaviour(since_ms, calls[since_ms])
+        if isinstance(res, BaseException):
+            raise res
+        return pair, timeframe, candle_type, res, True
+
+    exchange._async_get_candle_history = fetch
+    return calls
+
+
+def _history_setup(default_conf, mocker):
+    exchange = get_patched_exchange(mocker, default_conf, exchange="blofin")
+    one_call = 15 * 60_000 * 1440  # 15m pages of 1440 candles = 15 days
+    start = 1_700_000_000_000 - (1_700_000_000_000 % one_call)
+    sinces = [start + i * one_call for i in range(4)]
+    return exchange, one_call, start, sinces
+
+
+def _candle(ts):
+    return [ts, 1.0, 2.0, 0.5, 1.5, 10.0]
+
+
+async def test_blofin_history_refetches_failed_page(default_conf, mocker, caplog):
+    exchange, one_call, start, sinces = _history_setup(default_conf, mocker)
+    # page 2 fails in the concurrent batch, works when fetched again
+    calls = _page_fetcher(
+        exchange,
+        lambda s, n: TemporaryError("429") if s == sinces[2] and n == 1 else [_candle(s)],
+    )
+    _, _, _, data, _ = await exchange._async_get_historic_ohlcv(
+        "BTC/USDT", "15m", start, CandleType.SPOT, until_ms=start + 4 * one_call
+    )
+    assert [c[0] for c in data] == sinces
+    assert calls[sinces[2]] == 2
+    assert log_has_re(r".*1 history page\(s\) failed or came back empty", caplog)
+
+
+async def test_blofin_history_raises_when_page_keeps_failing(default_conf, mocker):
+    exchange, one_call, start, sinces = _history_setup(default_conf, mocker)
+    calls = _page_fetcher(
+        exchange, lambda s, n: TemporaryError("429") if s == sinces[1] else [_candle(s)]
+    )
+    with pytest.raises(TemporaryError, match=r"Could not download BTC/USDT 15m spot candles for"):
+        await exchange._async_get_historic_ohlcv(
+            "BTC/USDT", "15m", start, CandleType.SPOT, until_ms=start + 4 * one_call
+        )
+    # batch + 3 extra attempts
+    assert calls[sinces[1]] == 4
+
+
+async def test_blofin_history_refetches_empty_page_inside_data(default_conf, mocker):
+    exchange, one_call, start, sinces = _history_setup(default_conf, mocker)
+    # page 1 answers "success, no candles" once
+    calls = _page_fetcher(
+        exchange, lambda s, n: [] if s == sinces[1] and n == 1 else [_candle(s)]
+    )
+    _, _, _, data, _ = await exchange._async_get_historic_ohlcv(
+        "BTC/USDT", "15m", start, CandleType.SPOT, until_ms=start + 4 * one_call
+    )
+    assert [c[0] for c in data] == sinces
+    assert calls[sinces[1]] == 2
+
+
+async def test_blofin_history_empty_before_listing_is_not_refetched(default_conf, mocker, caplog):
+    exchange, one_call, start, sinces = _history_setup(default_conf, mocker)
+    # listed during page 2: pages 0 and 1 are empty, which is normal
+    calls = _page_fetcher(exchange, lambda s, n: [] if s < sinces[2] else [_candle(s)])
+    _, _, _, data, _ = await exchange._async_get_historic_ohlcv(
+        "BTC/USDT", "15m", start, CandleType.SPOT, until_ms=start + 4 * one_call
+    )
+    assert [c[0] for c in data] == sinces[2:]
+    assert calls[sinces[0]] == 1 and calls[sinces[1]] == 1
+    assert not log_has_re(r".*history page", caplog)
+
+
+async def test_blofin_history_logs_page_that_stays_empty(default_conf, mocker, caplog):
+    exchange, one_call, start, sinces = _history_setup(default_conf, mocker)
+    _page_fetcher(exchange, lambda s, n: [] if s == sinces[1] else [_candle(s)])
+    _, _, _, data, _ = await exchange._async_get_historic_ohlcv(
+        "BTC/USDT", "15m", start, CandleType.SPOT, until_ms=start + 4 * one_call
+    )
+    assert [c[0] for c in data] == [sinces[0], sinces[2], sinces[3]]
+    assert log_has_re(r".*BloFin returned no candles for .* The file will have a gap there", caplog)
