@@ -140,3 +140,73 @@ export function useBotFreshness(bot: () => BotSubStore | undefined) {
 
   return { ageMs, staleMessage };
 }
+
+/** Leverage colour class: amber from 5x, red from 10x. */
+export function leverageClass(leverage: number | undefined | null): string {
+  const lev = Number(leverage ?? 1);
+  if (lev >= 10) return 'ft-lev-high';
+  if (lev >= 5) return 'ft-lev-mid';
+  return '';
+}
+
+/** Distance from the current price to the liquidation price, as a ratio of the current price. */
+export function liquidationDistance(trade: Trade): number | undefined {
+  const liq = trade.liquidation_price;
+  const cur = trade.current_rate;
+  if (!liq || !cur || liq <= 0 || cur <= 0) return undefined;
+  return Math.abs(cur - liq) / cur;
+}
+
+export interface LeverageSummary {
+  /** Stake weighted average leverage of the open trades */
+  avg: number;
+  max: number;
+  /** Total position size: sum of stake x leverage */
+  position: number;
+  nearest: { pair: string; distance: number; botName?: string } | undefined;
+  count: number;
+}
+
+/** Leverage figures of a set of open (futures) trades; undefined when none use leverage. */
+export function leverageSummary(trades: Trade[] | undefined): LeverageSummary | undefined {
+  const futures = (trades ?? []).filter((t) => t.trading_mode && t.trading_mode !== 'spot');
+  if (futures.length === 0) return undefined;
+  let stake = 0;
+  let weighted = 0;
+  let max = 0;
+  let position = 0;
+  let nearest: LeverageSummary['nearest'];
+  for (const t of futures) {
+    const lev = Number(t.leverage ?? 1) || 1;
+    const s = t.stake_amount ?? 0;
+    stake += s;
+    weighted += lev * s;
+    position += lev * s;
+    max = Math.max(max, lev);
+    const d = liquidationDistance(t);
+    if (d !== undefined && (!nearest || d < nearest.distance)) {
+      nearest = { pair: t.pair, distance: d, botName: t.botName };
+    }
+  }
+  return { avg: stake > 0 ? weighted / stake : max, max, position, nearest, count: futures.length };
+}
+
+/** Why a bot shows no open trades, in plain words. */
+export function noOpenTradesText(bot: BotSubStore | undefined): string {
+  switch (botUiState(bot)) {
+    case 'running':
+      return 'No open trades - the bot is watching for an entry signal.';
+    case 'paused':
+      return 'No open trades - entries are paused, no new trades are opened.';
+    case 'stopped':
+      return 'No open trades - the bot is stopped and not trading.';
+    case 'reloading':
+      return 'No open trades - the bot is reloading its configuration.';
+    case 'offline':
+      return "Can't read the open trades - the bot is not reachable.";
+    case 'webserver':
+      return 'Webserver mode - this bot does not trade.';
+    default:
+      return 'No open trades.';
+  }
+}

@@ -114,6 +114,45 @@ details > summary {
 .ft-dim {
   color: var(--ft-muted);
 }
+.ft-lev-mid {
+  color: var(--ft-warning);
+  font-weight: 600;
+}
+.ft-lev-high {
+  color: var(--ft-danger);
+  font-weight: 600;
+}
+/* Profit bar: centred, gains grow right, losses grow left (full width = 10%) */
+.ft-pbar {
+  position: relative;
+  height: 3px;
+  margin-top: 3px;
+  border-radius: 2px;
+  background: var(--ft-border);
+  min-width: 70px;
+}
+.ft-pbar > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+}
+/* Bar for a 0..1 share (win rate) */
+.ft-ratebar {
+  display: inline-block;
+  vertical-align: middle;
+  width: 60px;
+  height: 4px;
+  margin-left: 8px;
+  border-radius: 2px;
+  background: var(--ft-border);
+  overflow: hidden;
+}
+.ft-ratebar > span {
+  display: block;
+  height: 100%;
+  background: var(--ft-primary);
+}
 
 .ft-container {
   width: 100%;

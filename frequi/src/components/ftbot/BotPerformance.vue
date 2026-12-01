@@ -50,15 +50,45 @@ const performanceTable = computed<
       formatter: (v: unknown) => formatPrice(v as number, 5),
     },
     { key: 'count', label: 'Count' },
+    ...(winKey.value ? [{ key: 'win_rate', label: 'Win rate' }] : []),
   ];
 });
 
+/** Trade field the win rate is grouped by (pairs and entry tags only). */
+const winKey = computed<'pair' | 'enter_tag' | undefined>(() => {
+  if (selectedOption.value === PerformanceOptions.performance) return 'pair';
+  if (selectedOption.value === PerformanceOptions.entryStats) return 'enter_tag';
+  return undefined;
+});
+
+/** Wins / closed trades per pair or entry tag, from the bot's closed trades. */
+const winRates = computed(() => {
+  const key = winKey.value;
+  const res = new Map<string, { wins: number; count: number }>();
+  if (!key) return res;
+  for (const t of botStore.activeBot.trades) {
+    const k = String((key === 'enter_tag' ? t.enter_tag : t.pair) ?? 'Other');
+    const e = res.get(k) ?? { wins: 0, count: 0 };
+    e.count += 1;
+    if ((t.profit_ratio ?? 0) > 0) e.wins += 1;
+    res.set(k, e);
+  }
+  return res;
+});
+
+function withWinRate<T extends object>(rows: T[], key: 'pair' | 'enter_tag') {
+  return rows.map((r) => {
+    const e = winRates.value.get(String((r as Record<string, unknown>)[key] ?? 'Other'));
+    return { ...r, win_rate: e && e.count > 0 ? e.wins / e.count : undefined, win_n: e };
+  });
+}
+
 const performanceData = computed(() => {
   if (selectedOption.value === PerformanceOptions.performance) {
-    return botStore.activeBot.performanceStats;
+    return withWinRate(botStore.activeBot.performanceStats, 'pair');
   }
   if (selectedOption.value === PerformanceOptions.entryStats) {
-    return botStore.activeBot.entryStats;
+    return withWinRate(botStore.activeBot.entryStats, 'enter_tag');
   }
   if (selectedOption.value === PerformanceOptions.exitStats) {
     return botStore.activeBot.exitStats;
@@ -147,6 +177,20 @@ onMounted(() => {
                 : slotProps.data[field.key]
             }}{{ field.key === 'profit_pct' ? '%' : '' }}</span
           >
+          <template v-else-if="field.key === 'win_rate'">
+            <span
+              v-if="slotProps.data.win_rate !== undefined"
+              :title="`${slotProps.data.win_n.wins} of ${slotProps.data.win_n.count} closed trades won`"
+              >{{ formatPercent(slotProps.data.win_rate, 0) }}
+              <span class="ft-ratebar" aria-hidden="true"
+                ><span
+                  :style="{
+                    width: `${slotProps.data.win_rate * 100}%`,
+                    background: slotProps.data.win_rate >= 0.5 ? 'var(--ft-pos)' : 'var(--ft-neg)',
+                  }" /></span
+            ></span>
+            <span v-else class="ft-dim">-</span>
+          </template>
           <template v-else>{{
             field.formatter ? field.formatter(slotProps.data[field.key]) : slotProps.data[field.key]
           }}</template>

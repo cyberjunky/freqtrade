@@ -112,6 +112,9 @@ declare global {
   const isReadonly: typeof import('vue').isReadonly
   const isRef: typeof import('vue').isRef
   const isShallow: typeof import('vue').isShallow
+  const leverageClass: typeof import('./composables/botInfo').leverageClass
+  const leverageSummary: typeof import('./composables/botInfo').leverageSummary
+  const liquidationDistance: typeof import('./composables/botInfo').liquidationDistance
   const loggedInBots: typeof import('./composables/loginInfo').loggedInBots
   const makeDestructurable: typeof import('@vueuse/core').makeDestructurable
   const manualResetRef: typeof import('@vueuse/core').manualResetRef
@@ -124,6 +127,7 @@ declare global {
   const marketDirection: typeof import('./utils/charts/botCompare').marketDirection
   const marketStats: typeof import('./utils/charts/botCompare').marketStats
   const nextTick: typeof import('vue').nextTick
+  const noOpenTradesText: typeof import('./composables/botInfo').noOpenTradesText
   const numberformat: (typeof import('./utils/formatters/numberformat'))['default']
   const onActivated: typeof import('vue').onActivated
   const onBeforeMount: typeof import('vue').onBeforeMount
@@ -431,7 +435,7 @@ declare global {
   export type { Component, Slot, Slots, ComponentPublicInstance, ComputedRef, DirectiveBinding, ExtractDefaultPropTypes, ExtractPropTypes, ExtractPublicPropTypes, InjectionKey, PropType, Ref, ShallowRef, MaybeRef, MaybeRefOrGetter, VNode, WritableComputedRef } from 'vue'
   import('vue')
   // @ts-ignore
-  export type { BotUiState, BotUiMode, BotSection, OpenProfit } from './composables/botInfo'
+  export type { BotUiState, BotUiMode, BotSection, OpenProfit, LeverageSummary } from './composables/botInfo'
   import('./composables/botInfo')
   // @ts-ignore
   export type { ThemeMode } from './composables/theme'
@@ -565,6 +569,9 @@ declare module 'vue' {
     readonly isReadonly: UnwrapRef<typeof import('vue')['isReadonly']>
     readonly isRef: UnwrapRef<typeof import('vue')['isRef']>
     readonly isShallow: UnwrapRef<typeof import('vue')['isShallow']>
+    readonly leverageClass: UnwrapRef<typeof import('./composables/botInfo')['leverageClass']>
+    readonly leverageSummary: UnwrapRef<typeof import('./composables/botInfo')['leverageSummary']>
+    readonly liquidationDistance: UnwrapRef<typeof import('./composables/botInfo')['liquidationDistance']>
     readonly loggedInBots: UnwrapRef<typeof import('./composables/loginInfo')['loggedInBots']>
     readonly makeDestructurable: UnwrapRef<typeof import('@vueuse/core')['makeDestructurable']>
     readonly mapActions: UnwrapRef<typeof import('pinia')['mapActions']>
@@ -576,6 +583,7 @@ declare module 'vue' {
     readonly marketDirection: UnwrapRef<typeof import('./utils/charts/botCompare')['marketDirection']>
     readonly marketStats: UnwrapRef<typeof import('./utils/charts/botCompare')['marketStats']>
     readonly nextTick: UnwrapRef<typeof import('vue')['nextTick']>
+    readonly noOpenTradesText: UnwrapRef<typeof import('./composables/botInfo')['noOpenTradesText']>
     readonly onActivated: UnwrapRef<typeof import('vue')['onActivated']>
     readonly onBeforeMount: UnwrapRef<typeof import('vue')['onBeforeMount']>
     readonly onBeforeRouteLeave: UnwrapRef<typeof import('vue-router')['onBeforeRouteLeave']>

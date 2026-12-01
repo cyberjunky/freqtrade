@@ -25,6 +25,8 @@ const winRate = computed(() => {
   return w + l > 0 ? w / (w + l) : undefined;
 });
 const balance = computed(() => bot.value.balance?.total_bot ?? bot.value.balance?.total);
+const lev = computed(() => leverageSummary(bot.value.openTrades));
+const isFutures = computed(() => bot.value.botState?.trading_mode === 'futures');
 </script>
 
 <template>
@@ -81,6 +83,27 @@ const balance = computed(() => bot.value.balance?.total_bot ?? bot.value.balance
         :value="profit?.max_drawdown ? formatPercent(profit.max_drawdown, 2) : '-'"
         :sub="profit?.max_drawdown_abs ? `${formatPrice(profit.max_drawdown_abs, dec)} ${cur}` : ''"
       />
+      <FtTile
+        v-if="isFutures"
+        label="Leverage"
+        hint="Average (stake weighted) and highest leverage of the open trades, their total position (stake x leverage) and the nearest liquidation"
+      >
+        <span v-if="lev" :class="leverageClass(lev.max)"
+          >{{ formatNumber(lev.avg, 1) }}x<span class="ft-dim">
+            / max {{ formatNumber(lev.max, 1) }}x</span
+          ></span
+        >
+        <span v-else>-</span>
+        <template #sub>
+          <template v-if="lev">
+            pos {{ formatPrice(lev.position, 2) }} {{ cur }}
+            <template v-if="lev.nearest">
+              · liq {{ formatPercent(lev.nearest.distance, 1) }} away ({{ lev.nearest.pair }})
+            </template>
+          </template>
+          <template v-else>no open position</template>
+        </template>
+      </FtTile>
     </FtTiles>
 
     <div class="ft-grid-2">
@@ -111,7 +134,7 @@ const balance = computed(() => bot.value.balance?.total_bot ?? bot.value.balance
         class="open-trades"
         :trades="bot.openTrades"
         active-trades
-        empty-text="Currently no open trades."
+        :empty-text="noOpenTradesText(bot)"
       />
     </FtPanel>
 

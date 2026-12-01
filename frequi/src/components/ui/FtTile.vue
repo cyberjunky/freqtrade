@@ -14,12 +14,43 @@ const props = withDefaults(
 );
 
 const valueClass = computed(() => (props.profit === undefined ? '' : profitClass(props.profit)));
+
+// A long amount gets smaller letters instead of running out of a narrow tile.
+const valueEl = useTemplateRef<HTMLDivElement>('valueEl');
+const SIZES = [24, 21, 18, 16, 14];
+const sizeIdx = ref(0);
+const valueStyle = computed(() =>
+  sizeIdx.value > 0 ? { fontSize: `${SIZES[sizeIdx.value]}px` } : {},
+);
+
+async function fit() {
+  sizeIdx.value = 0;
+  await nextTick();
+  const el = valueEl.value;
+  while (el && el.scrollWidth > el.clientWidth + 1 && sizeIdx.value < SIZES.length - 1) {
+    sizeIdx.value += 1;
+    await nextTick();
+  }
+}
+useResizeObserver(valueEl, () => fit());
+watch(
+  () => props.value,
+  () => fit(),
+);
+// Slot content (no `value` prop) can grow too: only ever step the size down here, no reset,
+// so an update can't loop.
+onUpdated(() => {
+  const el = valueEl.value;
+  if (el && el.scrollWidth > el.clientWidth + 1 && sizeIdx.value < SIZES.length - 1) {
+    sizeIdx.value += 1;
+  }
+});
 </script>
 
 <template>
   <div class="ft-tile" role="listitem" :title="hint || undefined">
     <div class="ft-tile-label">{{ label }}</div>
-    <div class="ft-tile-value ft-mono" :class="valueClass">
+    <div ref="valueEl" class="ft-tile-value ft-mono" :class="valueClass" :style="valueStyle">
       <slot>{{ value ?? '-' }}</slot>
     </div>
     <div v-if="sub || $slots.sub" class="ft-tile-sub ft-mono">
@@ -57,9 +88,9 @@ const valueClass = computed(() => (props.profit === undefined ? '' : profitClass
   font-size: 11.5px;
   color: var(--ft-muted);
   margin-top: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* captions wrap instead of being cut off */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 700px) {
   .ft-tile {

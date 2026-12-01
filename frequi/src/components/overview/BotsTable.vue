@@ -35,7 +35,12 @@ type SortKey =
   | 'profitClosed'
   | 'balance';
 
-const props = defineProps<{ filter: string }>();
+/** Search text (shared with the search box above the table, and saved in views). */
+const filter = defineModel<string>('filter', { default: '' });
+
+/** From this many bots on: a filter under every column and saved views. */
+const FLEET_MIN = 6;
+const VIEWS_KEY = 'ftBotTableViews';
 
 const botStore = useBotStore();
 const router = useRouter();
@@ -96,9 +101,61 @@ function sortBy(key: SortKey) {
   }
 }
 
+const fleet = computed(() => rows.value.length >= FLEET_MIN);
+const colFilters = ref<Partial<Record<SortKey, string>>>({});
+
+/** Column value as filtered and shown: numbers stay numbers, the rest is text. */
+function cellValue(row: BotRow, key: SortKey): string | number | undefined {
+  if (key === 'mode') return row.mode === 'dry' ? 'dry-run' : row.mode;
+  if (key === 'exchange') return `${row.exchange} ${row.market}`.trim();
+  return row[key];
+}
+
+/**
+ * One column filter: `>0`, `>=5`, `<10`, `=3`, `10..50` on numbers, otherwise a text match.
+ * Returns undefined for an empty filter.
+ */
+function matches(value: string | number | undefined, expr: string | undefined): boolean {
+  const e = (expr ?? '').trim();
+  if (!e) return true;
+  const range = /^(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)$/.exec(e);
+  const cmp = /^(>=|<=|>|<|=)\s*(-?\d+(?:\.\d+)?)$/.exec(e);
+  if (range || cmp) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+    if (range) return value >= Number(range[1]) && value <= Number(range[2]);
+    const n = Number(cmp![2]);
+    switch (cmp![1]) {
+      case '>':
+        return value > n;
+      case '>=':
+        return value >= n;
+      case '<':
+        return value < n;
+      case '<=':
+        return value <= n;
+      default:
+        return value === n;
+    }
+  }
+  return String(value ?? '')
+    .toLowerCase()
+    .includes(e.toLowerCase());
+}
+
+const filterActive = computed(
+  () => !!filter.value.trim() || Object.values(colFilters.value).some((v) => (v ?? '').trim()),
+);
+
 const visibleRows = computed<BotRow[]>(() => {
-  const needle = props.filter.trim().toLowerCase();
+  const needle = filter.value.trim().toLowerCase();
   let res = rows.value;
+  if (fleet.value) {
+    res = res.filter((r) =>
+      (Object.entries(colFilters.value) as [SortKey, string][]).every(([k, expr]) =>
+        matches(cellValue(r, k), expr),
+      ),
+    );
+  }
   if (needle) {
     res = res.filter((r) =>
       [r.name, r.strategy, r.exchange, r.state, r.mode === 'dry' ? 'dry-run' : r.mode]
@@ -120,6 +177,86 @@ const visibleRows = computed<BotRow[]>(() => {
   }
   return res;
 });
+
+// The tiles and charts follow the bots that are left: a filter selects exactly those bots.
+watch(
+  () => [filterActive.value, visibleRows.value.map((r) => r.botId).join(',')] as const,
+  ([active], old) => {
+    const wasActive = old?.[0] ?? false;
+    if (!active && !wasActive) return;
+    const visible = new Set(visibleRows.value.map((r) => r.botId));
+    for (const r of rows.value) {
+      const bot = botStore.botStores[r.botId];
+      if (bot) bot.isSelected = active ? visible.has(r.botId) : true;
+    }
+  },
+);
+
+// ---- Saved views (in this browser) --------------------------------------------
+interface SavedView {
+  search: string;
+  filters: Partial<Record<SortKey, string>>;
+  sortKey: SortKey | '';
+  sortDir: 1 | -1;
+}
+function loadViews(): Record<string, SavedView> {
+  try {
+    return JSON.parse(localStorage.getItem(VIEWS_KEY) || '{}');
+  } catch {
+    return {};
+  }
+}
+const views = ref<Record<string, SavedView>>(loadViews());
+const viewNames = computed(() => Object.keys(views.value).sort());
+const currentView = ref('');
+const newViewName = ref('');
+
+function storeViews() {
+  try {
+    localStorage.setItem(VIEWS_KEY, JSON.stringify(views.value));
+  } catch {
+    // storage blocked: views last for this page only
+  }
+}
+function saveView() {
+  const name = newViewName.value.trim();
+  if (!name) return;
+  views.value = {
+    ...views.value,
+    [name]: {
+      search: filter.value,
+      filters: { ...colFilters.value },
+      sortKey: sortKey.value,
+      sortDir: sortDir.value,
+    },
+  };
+  storeViews();
+  currentView.value = name;
+  newViewName.value = '';
+}
+function applyView(name: string) {
+  const v = views.value[name];
+  currentView.value = name;
+  if (!v) return;
+  filter.value = v.search;
+  colFilters.value = { ...v.filters };
+  sortKey.value = v.sortKey;
+  sortDir.value = v.sortDir;
+}
+function deleteView() {
+  const name = currentView.value;
+  if (!name) return;
+  const next = { ...views.value };
+  delete next[name];
+  views.value = next;
+  storeViews();
+  currentView.value = '';
+}
+function clearFilters() {
+  filter.value = '';
+  colFilters.value = {};
+  currentView.value = '';
+}
 
 function ariaSort(key: SortKey) {
   if (sortKey.value !== key) return 'none';
@@ -152,6 +289,51 @@ const columns: { key: SortKey; label: string; num?: boolean }[] = [
 </script>
 
 <template>
+  <div v-if="fleet" class="ft-views">
+    <Select
+      :model-value="currentView"
+      :options="viewNames"
+      placeholder="Saved views"
+      size="small"
+      aria-label="Saved views"
+      class="ft-views-select"
+      :disabled="viewNames.length === 0"
+      @update:model-value="applyView"
+    />
+    <Button
+      v-if="currentView"
+      size="small"
+      severity="secondary"
+      label="Delete view"
+      @click="deleteView"
+    />
+    <InputText
+      v-model="newViewName"
+      size="small"
+      placeholder="Name this view"
+      aria-label="Name for the current view"
+      class="ft-views-name"
+      @keyup.enter="saveView"
+    />
+    <Button
+      size="small"
+      severity="secondary"
+      label="Save view"
+      :disabled="!newViewName.trim()"
+      @click="saveView"
+    />
+    <Button
+      v-if="filterActive"
+      size="small"
+      severity="secondary"
+      label="Clear filters"
+      @click="clearFilters"
+    />
+    <span class="ft-hint"
+      >Filters: text, or <code>&gt;0</code> <code>&lt;=5</code> <code>10..50</code> on numbers.
+      Views are saved in this browser.</span
+    >
+  </div>
   <div class="ft-scroll-x">
     <table class="ft-table ft-bots">
       <thead>
@@ -171,6 +353,18 @@ const columns: { key: SortKey; label: string; num?: boolean }[] = [
                 sortKey === col.key ? (sortDir === 1 ? '▲' : '▼') : ''
               }}</span>
             </button>
+          </th>
+        </tr>
+        <tr v-if="fleet" class="ft-filter-row">
+          <th v-if="botStore.botCount > 1"></th>
+          <th v-for="col in columns" :key="`f-${col.key}`">
+            <InputText
+              v-model="colFilters[col.key]"
+              size="small"
+              :placeholder="col.num ? '>0, 10..50' : 'filter'"
+              :aria-label="`Filter ${col.label}`"
+              class="ft-colfilter"
+            />
           </th>
         </tr>
       </thead>
@@ -245,7 +439,9 @@ const columns: { key: SortKey; label: string; num?: boolean }[] = [
           </td>
         </tr>
         <tr v-if="visibleRows.length === 0">
-          <td :colspan="columns.length + 1" class="ft-none">No bot matches "{{ filter }}".</td>
+          <td :colspan="columns.length + 1" class="ft-none">
+            No bot matches the {{ fleet ? 'filters' : `search "${filter}"` }}.
+          </td>
         </tr>
       </tbody>
     </table>
@@ -302,6 +498,28 @@ const columns: { key: SortKey; label: string; num?: boolean }[] = [
   font-size: 8px;
   min-width: 8px;
   color: var(--ft-primary);
+}
+.ft-views {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ft-border);
+}
+.ft-views-select {
+  min-width: 160px;
+}
+.ft-views-name {
+  width: 150px;
+}
+.ft-filter-row th {
+  padding-top: 0 !important;
+}
+.ft-colfilter {
+  width: 100%;
+  min-width: 60px;
+  font-size: 11.5px;
 }
 .ft-none {
   text-align: center;

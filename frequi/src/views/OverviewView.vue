@@ -133,9 +133,101 @@ const activityTrades = computed(() => [
   ...botStore.allTradesSelectedBots,
 ]);
 
-const offlineSelected = computed(() =>
-  botStore.selectedBots.filter((b) => !b.isBotOnline).map((b) => b.uiBotName),
+const now = useTimestamp({ interval: 5000 });
+
+/** Bots with the same trouble share one notice; past 3 names the rest is counted. */
+interface Notice {
+  key: string;
+  severity: 'warn' | 'error';
+  names: string[];
+  text: (n: number) => string;
+}
+const notices = computed(() => {
+  const bots = botStore.selectedBots.filter((b) => !b.isWebserverMode);
+  const list: Notice[] = [
+    {
+      key: 'login',
+      severity: 'warn',
+      names: bots.filter((b) => !b.isBotLoggedIn).map((b) => b.uiBotName),
+      text: (n) => `${n === 1 ? 'needs' : 'need'} a new login - their numbers are not updated.`,
+    },
+    {
+      key: 'offline',
+      severity: 'warn',
+      names: bots.filter((b) => b.isBotLoggedIn && !b.isBotOnline).map((b) => b.uiBotName),
+      text: (n) =>
+        `${n === 1 ? 'is' : 'are'} offline - totals include the last values received from ${n === 1 ? 'it' : 'them'}.`,
+    },
+    {
+      key: 'stale',
+      severity: 'warn',
+      names: bots
+        .filter(
+          (b) =>
+            b.isBotOnline &&
+            b.autoRefresh &&
+            b.lastUpdate > 0 &&
+            now.value - b.lastUpdate > STALE_AFTER_MS,
+        )
+        .map((b) => b.uiBotName),
+      text: () => 'sent no update for a while - their numbers may be old.',
+    },
+    {
+      key: 'stopped',
+      severity: 'error',
+      names: bots
+        .filter((b) => botUiState(b) === 'stopped' && b.openTradeCount > 0)
+        .map((b) => b.uiBotName),
+      text: (n) =>
+        `${n === 1 ? 'is' : 'are'} stopped with open trades - nothing manages those trades until ${n === 1 ? 'it is' : 'they are'} started again.`,
+    },
+  ];
+  return list
+    .filter((n) => n.names.length > 0)
+    .map((n) => {
+      const shown = n.names.length > 3 ? n.names.slice(0, 3) : n.names;
+      const more = n.names.length - shown.length;
+      const who =
+        n.names.length > 3
+          ? `${n.names.length} bots (${shown.join(', ')} and ${more} more)`
+          : shown.join(', ');
+      return {
+        key: n.key,
+        severity: n.severity,
+        title: n.names.join(', '),
+        text: `${who} ${n.text(n.names.length)}`,
+      };
+    });
+});
+
+const leverage = computed(() => leverageSummary(botStore.allOpenTradesSelectedBots));
+const anyFutures = computed(() =>
+  selected.value.some((b) => b.botState?.trading_mode === 'futures'),
 );
+
+/** Why the open trades list is empty: what the selected bots are doing. */
+const openTradesEmptyText = computed(() => {
+  const bots = selected.value;
+  if (bots.length === 0) return 'No bot selected.';
+  if (bots.length === 1) return noOpenTradesText(bots[0]);
+  const counts = new Map<string, number>();
+  for (const b of bots) {
+    const st = botUiState(b);
+    counts.set(st, (counts.get(st) ?? 0) + 1);
+  }
+  const words: Record<string, string> = {
+    running: 'watching for an entry',
+    paused: 'paused',
+    stopped: 'stopped',
+    offline: "can't be read",
+    reloading: 'reloading',
+    unknown: 'in an unknown state',
+  };
+  const parts = [...counts.entries()]
+    .filter(([st]) => st !== 'webserver')
+    .map(([st, n]) => `${n} ${n === 1 ? 'bot' : 'bots'} ${words[st] ?? st}`);
+  return `No open trades - ${parts.join(', ')}.`;
+});
 </script>
 
 <template>
@@ -149,10 +241,14 @@ const offlineSelected = computed(() =>
         </div>
       </div>
 
-      <Message v-if="offlineSelected.length" severity="warn" :closable="false">
-        {{ offlineSelected.join(', ') }}
-        {{ offlineSelected.length === 1 ? 'is' : 'are' }} offline - totals include the last values
-        received from {{ offlineSelected.length === 1 ? 'it' : 'them' }}.
+      <Message
+        v-for="n in notices"
+        :key="n.key"
+        :severity="n.severity"
+        :closable="false"
+        :title="n.title"
+      >
+        {{ n.text }}
       </Message>
 
       <FtTiles aria-label="Key figures">
@@ -193,6 +289,29 @@ const offlineSelected = computed(() =>
           :sub="sameStake ? [currency, modeText].filter(Boolean).join(' · ') : 'mixed currencies'"
           :hint="sameStake ? 'Bot balance in stake currency' : mixedHint"
         />
+        <FtTile
+          v-if="anyFutures"
+          label="Leverage"
+          hint="Average (stake weighted) and highest leverage of all open futures trades, their total position (stake x leverage) and the nearest liquidation"
+        >
+          <span v-if="leverage" :class="leverageClass(leverage.max)"
+            >{{ formatNumber(leverage.avg, 1) }}x<span class="ft-dim">
+              / max {{ formatNumber(leverage.max, 1) }}x</span
+            ></span
+          >
+          <span v-else>-</span>
+          <template #sub>
+            <template v-if="leverage">
+              pos {{ sameStake ? formatPrice(leverage.position, 2) : 'mixed' }} {{ currency }}
+              <template v-if="leverage.nearest">
+                · liq {{ formatPercent(leverage.nearest.distance, 1) }} away ({{
+                  leverage.nearest.pair
+                }}{{ leverage.nearest.botName ? `, ${leverage.nearest.botName}` : '' }})
+              </template>
+            </template>
+            <template v-else>no open position</template>
+          </template>
+        </FtTile>
       </FtTiles>
 
       <FtPanel title="Bots" flush>
@@ -221,7 +340,7 @@ const offlineSelected = computed(() =>
             title="Rename, reorder or remove bots"
           />
         </template>
-        <BotsTable :filter="botFilter" />
+        <BotsTable v-model:filter="botFilter" />
       </FtPanel>
 
       <FtPanel title="Bot comparison" flush body-height="460px">
@@ -243,7 +362,7 @@ const offlineSelected = computed(() =>
           active-trades
           :trades="botStore.allOpenTradesSelectedBots"
           multi-bot-view
-          empty-text="No open trades."
+          :empty-text="openTradesEmptyText"
         />
       </FtPanel>
 

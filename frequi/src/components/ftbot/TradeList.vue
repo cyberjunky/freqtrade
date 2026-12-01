@@ -65,6 +65,19 @@ interface TradeColumn {
   num?: boolean;
 }
 
+const hasFutures = computed(() =>
+  props.trades.some((t) => t.trading_mode && t.trading_mode !== 'spot'),
+);
+
+/** Profit bar geometry: centred, full width = 10% profit or loss. */
+function profitBar(trade: Trade) {
+  const ratio = trade.total_profit_ratio ?? trade.profit_ratio ?? 0;
+  const w = Math.min(50, (Math.abs(ratio) / 0.1) * 50);
+  return ratio >= 0
+    ? { left: '50%', width: `${w}%`, background: 'var(--ft-pos)' }
+    : { left: `${50 - w}%`, width: `${w}%`, background: 'var(--ft-neg)' };
+}
+
 const tableFields = computed<TradeColumn[]>(() => {
   const fields: TradeColumn[] = [
     { field: 'trade_id', header: 'ID', num: true },
@@ -79,7 +92,11 @@ const tableFields = computed<TradeColumn[]>(() => {
       header: props.activeTrades ? 'Current rate' : 'Close rate',
       num: true,
     },
+    ...(hasFutures.value ? [{ field: 'leverage', header: 'Leverage', num: true }] : []),
     { field: 'profit', header: props.activeTrades ? 'Current profit' : 'Profit', num: true },
+    ...(props.activeTrades && hasFutures.value
+      ? [{ field: 'liquidation_price', header: 'Liquidation', num: true }]
+      : []),
     { field: 'open_timestamp', header: 'Opened', num: true },
     ...(props.activeTrades
       ? [{ field: 'actions', header: 'Actions' }]
@@ -288,9 +305,19 @@ watch(
           </template>
           <template v-else-if="field === 'stake_amount' || field === 'max_stake_amount'">
             {{ formatStake(data as Trade, data[field] ?? data.stake_amount) }}
-            <span v-if="data.trading_mode && data.trading_mode !== 'spot'" class="ft-dim"
-              >{{ data.leverage }}x</span
+            <div
+              v-if="data.trading_mode && data.trading_mode !== 'spot' && (data.leverage ?? 1) !== 1"
+              class="ft-dim ft-tl-sub"
+              title="Position: stake x leverage"
             >
+              pos
+              {{
+                formatStake(
+                  data as Trade,
+                  (data[field] ?? data.stake_amount) * (data.leverage ?? 1),
+                )
+              }}
+            </div>
           </template>
           <template
             v-else-if="field === 'open_rate' || field === 'current_rate' || field === 'close_rate'"
@@ -302,6 +329,31 @@ watch(
           </template>
           <template v-else-if="field === 'profit'">
             <TradeProfit :trade="data" />
+            <div v-if="activeTrades" class="ft-pbar" aria-hidden="true">
+              <span :style="profitBar(data as Trade)" />
+            </div>
+          </template>
+          <template v-else-if="field === 'leverage'">
+            <span
+              v-if="data.trading_mode && data.trading_mode !== 'spot'"
+              :class="leverageClass(data.leverage)"
+              >{{ formatNumber(data.leverage ?? 1, 2) }}x</span
+            >
+            <span v-else class="ft-dim">-</span>
+          </template>
+          <template v-else-if="field === 'liquidation_price'">
+            <template v-if="data.liquidation_price">
+              {{ formatPrice(data.liquidation_price) }}
+              <div
+                v-if="liquidationDistance(data as Trade) !== undefined"
+                class="ft-tl-sub"
+                :class="(liquidationDistance(data as Trade) ?? 1) < 0.1 ? 'ft-lev-high' : 'ft-dim'"
+                title="Distance from the current price to the liquidation price"
+              >
+                {{ formatPercent(liquidationDistance(data as Trade), 1) }} away
+              </div>
+            </template>
+            <span v-else class="ft-dim">-</span>
           </template>
           <template v-else-if="field === 'open_timestamp'">
             <DateTimeTZ :date="data.open_timestamp" />
@@ -368,6 +420,10 @@ watch(
 .ft-tl-search {
   width: 260px;
   max-width: 70%;
+}
+.ft-tl-sub {
+  font-size: 11px;
+  line-height: 1.2;
 }
 .ft-tl-pair {
   display: inline-flex;

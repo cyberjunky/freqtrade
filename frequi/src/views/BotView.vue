@@ -48,7 +48,26 @@ const sectionComponents = {
 
 const uiState = computed(() => botUiState(bot.value));
 const uiMode = computed(() => botUiMode(bot.value));
-const { staleMessage } = useBotFreshness(() => bot.value);
+const { staleMessage, ageMs } = useBotFreshness(() => bot.value);
+
+/** Last successful ping (ms), parsed from the store's "pong <ts>" value. */
+const lastPing = computed(() => {
+  const ts = Number(String(bot.value?.ping ?? '').split(' ')[1]);
+  return Number.isFinite(ts) && ts > 0 ? ts : undefined;
+});
+const healthOpen = ref(false);
+// Opens by itself when something is off
+watch(
+  staleMessage,
+  (msg) => {
+    if (msg) healthOpen.value = true;
+  },
+  { immediate: true },
+);
+/** A stopped bot with open trades: nothing manages those trades until it is started again. */
+const stoppedWithTrades = computed(
+  () => uiState.value === 'stopped' && (bot.value?.openTradeCount ?? 0) > 0,
+);
 
 const autoRefresh = computed({
   get: () => bot.value?.autoRefresh ?? false,
@@ -91,9 +110,40 @@ const meta = computed(() => {
         </div>
       </header>
 
+      <Message v-if="stoppedWithTrades" severity="error" :closable="false">
+        The bot is stopped with {{ bot.openTradeCount }} open
+        {{ bot.openTradeCount === 1 ? 'trade' : 'trades' }} - nothing manages
+        {{ bot.openTradeCount === 1 ? 'it' : 'them' }} (no exits, no stop-loss updates) until the
+        bot is started again.
+      </Message>
       <Message v-if="staleMessage" severity="warn" :closable="false" class="ft-stale">
         {{ staleMessage }}
       </Message>
+      <details
+        class="ft-health"
+        :open="healthOpen"
+        @toggle="healthOpen = ($event.target as HTMLDetailsElement).open"
+      >
+        <summary class="ft-mono">
+          <span :class="bot.isBotOnline ? 'ft-health-ok' : 'ft-health-bad'"
+            >API {{ bot.isBotOnline ? 'reachable' : 'not reachable' }}</span
+          >
+          · data
+          {{ ageMs !== undefined ? `${formatAge(ageMs)} old` : 'not received yet' }}
+          ·
+          <span :class="bot.websocketStarted ? 'ft-health-ok' : 'ft-dim'"
+            >WebSocket {{ bot.websocketStarted ? 'connected' : 'not connected' }}</span
+          >
+        </summary>
+        <div class="ft-health-times ft-mono">
+          <span
+            >Last data update: {{ bot.lastUpdate ? timestampms(bot.lastUpdate) : 'never' }}</span
+          >
+          <span>Last API answer (ping): {{ lastPing ? timestampms(lastPing) : 'never' }}</span>
+          <span>Auto-refresh: {{ bot.autoRefresh ? 'on' : 'off' }}</span>
+          <span>Logged in: {{ bot.isBotLoggedIn ? 'yes' : 'no - log in again' }}</span>
+        </div>
+      </details>
 
       <FtSegmented :model-value="section" :items="sectionItems" label="Bot sections" />
 
@@ -144,6 +194,28 @@ const meta = computed(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 14px;
+}
+.ft-health {
+  font-size: 11.5px;
+  color: var(--ft-text-2);
+  margin-top: -6px;
+}
+.ft-health summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.ft-health-ok {
+  color: var(--ft-success);
+}
+.ft-health-bad {
+  color: var(--ft-danger);
+}
+.ft-health-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  padding: 4px 0 0 14px;
+  color: var(--ft-muted);
 }
 .ft-autorefresh {
   display: inline-flex;
