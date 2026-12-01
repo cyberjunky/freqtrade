@@ -1,58 +1,38 @@
 <script setup lang="ts">
+/**
+ * Candle chart on TradingView Lightweight Charts (v5).
+ *
+ * Main pane: candles, volume (own scale at the bottom of the pane) and the plot_config main_plot
+ * indicators. One pane per plot_config subplot. Entry / exit signals and the trades are markers on
+ * the candles; an open trade gets price lines for its entry, stop-loss, liquidation and (optional)
+ * current rate. The legend top-left shows OHLCV and every indicator at the hovered candle.
+ *
+ * Not drawn (no Lightweight Charts equivalent): fill_to areas between two indicators and the
+ * strategy's plot annotations (mark areas).
+ */
 import type { ChartSliderPosition, IndicatorConfig, PairHistory, PlotConfig, Trade } from '@/types';
 import { ChartType } from '@/types';
-import type { CandleTooltipContext, TooltipSeries } from '@/utils/charts/candleTooltip';
-import { formatCandleTooltip } from '@/utils/charts/candleTooltip';
 
-import ECharts from 'vue-echarts';
-
-import type { EChartsOption, ScatterSeriesOption } from 'echarts';
-import { BarChart, CandlestickChart, LineChart, ScatterChart } from 'echarts/charts';
 import {
-  AxisPointerComponent,
-  CalendarComponent,
-  DataZoomComponent,
-  DatasetComponent,
-  GridComponent,
-  LegendComponent,
-  TimelineComponent,
-  TitleComponent,
-  ToolboxComponent,
-  TooltipComponent,
-  VisualMapComponent,
-  VisualMapPiecewiseComponent,
-  MarkAreaComponent,
-  MarkLineComponent,
-  MarkPointComponent,
-  GraphicComponent,
-} from 'echarts/components';
-import { use } from 'echarts/core';
-import { CanvasRenderer } from 'echarts/renderers';
-
-use([
-  AxisPointerComponent,
-  CalendarComponent,
-  DatasetComponent,
-  DataZoomComponent,
-  GridComponent,
-  LegendComponent,
-  TimelineComponent,
-  TitleComponent,
-  ToolboxComponent,
-  TooltipComponent,
-  VisualMapComponent,
-  VisualMapPiecewiseComponent,
-  MarkAreaComponent,
-  MarkLineComponent,
-  MarkPointComponent,
-
-  CandlestickChart,
-  BarChart,
-  LineChart,
-  ScatterChart,
-  CanvasRenderer,
-  GraphicComponent,
-]);
+  CandlestickSeries,
+  createChart,
+  createSeriesMarkers,
+  CrosshairMode,
+  HistogramSeries,
+  LineSeries,
+  LineStyle,
+} from 'lightweight-charts';
+import type {
+  IChartApi,
+  IPriceLine,
+  ISeriesApi,
+  ISeriesMarkersPluginApi,
+  MouseEventParams,
+  SeriesMarker,
+  SeriesType,
+  Time,
+  UTCTimestamp,
+} from 'lightweight-charts';
 
 const props = defineProps<{
   trades: Trade[];
@@ -70,737 +50,641 @@ const props = defineProps<{
   startCandleCount: number;
 }>();
 
-const isLabelLeft = computed(() => props.labelSide === 'left');
-// Chart default options
-const MARGINLEFT = isLabelLeft.value ? '5.5%' : '1%';
-const MARGINRIGHT = isLabelLeft.value ? '1%' : '5.5%';
-const NAMEGAP = 55;
-const SUBPLOTHEIGHT = 8; // Value in %
-// minimal helpers for debugging
-const showAxisLine = false;
+// Signal and trade colours (as in the previous chart)
+const ENTRY_COLOR = '#00c853';
+const EXIT_COLOR = '#faba25';
+const LONG_TRADE_COLOR = '#2962ff';
+const SHORT_TRADE_COLOR = '#ad00ff';
+const STOPLOSS_COLOR = '#ef5350';
+const LIQUIDATION_COLOR = '#ff9800';
+const CURRENT_PRICE_COLOR = '#4c9aff';
 
-// Candle Colors
-const upColor = props.colorUp;
-const upBorderColor = props.colorUp;
-const downColor = props.colorDown;
-const downBorderColor = props.colorDown;
+const container = useTemplateRef<HTMLDivElement>('container');
 
-// Buy / Sell Signal Colors
-const buySignalColor = '#00ff26';
-const shortEntrySignalColor = '#00ff26';
-const sellSignalColor = '#faba25';
-const shortexitSignalColor = '#faba25';
+let chart: IChartApi | undefined;
+let candleSeries: ISeriesApi<'Candlestick'> | undefined;
+let volumeSeries: ISeriesApi<'Histogram'> | undefined;
+let markers: ISeriesMarkersPluginApi<Time> | undefined;
+let priceLines: IPriceLine[] = [];
+let resizeObserver: ResizeObserver | undefined;
+let hoverTime: Time | undefined;
 
-const candleChart = useTemplateRef<InstanceType<typeof ECharts>>('candleChart');
-const chartOptions = shallowRef<EChartsOption>({});
+interface IndicatorSeries {
+  key: string;
+  pane: string; // '' for the main pane, else the subplot name
+  paneIndex: number;
+  color: string;
+  col: number;
+  series: ISeriesApi<SeriesType>;
+}
+let indicatorSeries: IndicatorSeries[] = [];
 
-/**
- * Data the tooltip formatter needs. The formatter is created once (in
- * initializeChartOptions) while the series / dataset change with every
- * updateChart() call - so they are handed over through this context.
- */
-const tooltipCtx: {
-  series: TooltipSeries[];
-  dataset: unknown[][];
-  cols: CandleTooltipContext['cols'];
-  paneNames: Record<number, string>;
-} = {
-  series: [],
-  dataset: [],
-  cols: { open: -1, high: -1, low: -1, close: -1 },
-  paneNames: {},
-};
+/** Legend content (top-left), for the hovered candle or the last one. */
+interface LegendRow {
+  pane: string;
+  top: number; // px from the top of the chart to the top of the pane
+  items: { name: string; color: string; value: string }[];
+}
+const legend = ref<{
+  time: string;
+  o: string;
+  h: string;
+  l: string;
+  c: string;
+  v: string;
+  change: string;
+  up: boolean;
+  panes: LegendRow[];
+}>();
 
-const strategy = computed(() => {
-  return props.dataset ? props.dataset.strategy : '';
-});
+const hasData = computed(() => props.dataset !== null && typeof props.dataset === 'object');
+const filteredTrades = computed(() => props.trades.filter((t) => t.pair === props.dataset?.pair));
 
-const pair = computed(() => {
-  return props.dataset ? props.dataset.pair : '';
-});
-
-const timeframe = computed(() => {
-  return props.dataset ? props.dataset.timeframe : '';
-});
-
-const hasData = computed(() => {
-  return props.dataset !== null && typeof props.dataset === 'object';
-});
-
-const filteredTrades = computed(() => {
-  return props.trades.filter((item: Trade) => item.pair === pair.value);
-});
-
-const chartTitle = computed(() => {
-  return `${strategy.value} - ${pair.value} - ${timeframe.value}`;
-});
-
-const diffCols = computed(() => {
-  return getDiffColumnsFromPlotConfig(props.plotConfig);
-});
-
-usePercentageTool(
-  candleChart,
-  toRef(() => props.theme),
-  toRef(() => props.dataset.timeframe_ms),
+const textColor = computed(() => (props.theme === 'dark' ? '#d1d4dc' : '#131722'));
+const gridColor = computed(() => (props.theme === 'dark' ? 'rgba(42, 46, 57, 0.6)' : '#eef0f3'));
+const borderColor = computed(() => (props.theme === 'dark' ? '#2a2e39' : '#d6dcde'));
+const legendBg = computed(() =>
+  props.theme === 'dark' ? 'rgba(19, 23, 34, 0.6)' : 'rgba(255, 255, 255, 0.6)',
 );
 
-function addLegend(name: string, position: number | undefined = undefined) {
-  if (
-    !chartOptions.value.legend ||
-    Array.isArray(chartOptions.value.legend) ||
-    !Array.isArray(chartOptions.value.legend.data)
-  )
-    return;
-  if (!chartOptions.value.legend.data.includes(name)) {
-    if (position !== undefined) {
-      chartOptions.value.legend.data.splice(position, 0, name);
-    } else {
-      chartOptions.value.legend.data.push(name);
-    }
-  }
+function toTime(ms: number): UTCTimestamp {
+  return Math.floor(ms / 1000) as UTCTimestamp;
 }
 
-function updateChart(initial = false) {
-  if (!hasData.value) {
-    return;
-  }
-  if (chartOptions.value?.title) {
-    chartOptions.value.title[0].text = chartTitle.value;
-  }
-  // Avoid mutation of dataset.columns array
-  const columns = props.dataset.columns.slice();
+function pad(n: number) {
+  return n.toString().padStart(2, '0');
+}
 
-  const colDate = columns.findIndex((el) => el === '__date_ts');
-  const colOpen = columns.findIndex((el) => el === 'open');
-  const colHigh = columns.findIndex((el) => el === 'high');
-  const colLow = columns.findIndex((el) => el === 'low');
-  const colClose = columns.findIndex((el) => el === 'close');
-  const colVolume = columns.findIndex((el) => el === 'volume');
-  const colEnterTag = columns.findIndex((el) => el === 'enter_tag');
-  const colExitTag = columns.findIndex((el) => el === 'exit_tag');
+/** Date/time text for the crosshair label and legend, in UTC or local time. */
+function formatTime(t: Time, withTime = true): string {
+  const d = new Date((t as number) * 1000);
+  const [y, m, day, hh, mm] = props.useUTC
+    ? [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes()]
+    : [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes()];
+  const date = `${y}-${pad(m)}-${pad(day)}`;
+  return withTime ? `${date} ${pad(hh)}:${pad(mm)}` : date;
+}
 
-  const colEntryData = columns.findIndex(
-    (el) => el === '_buy_signal_close' || el === '_enter_long_signal_close',
-  );
-  const colExitData = columns.findIndex(
-    (el) => el === '_sell_signal_close' || el === '_exit_long_signal_close',
-  );
+/** Axis tick labels: TradingView style (year / month / day / time) in UTC or local time. */
+function tickMark(t: Time, tickType: number): string {
+  const d = new Date((t as number) * 1000);
+  const utc = props.useUTC;
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  const year = utc ? d.getUTCFullYear() : d.getFullYear();
+  const month = utc ? d.getUTCMonth() : d.getMonth();
+  const day = utc ? d.getUTCDate() : d.getDate();
+  const hh = utc ? d.getUTCHours() : d.getHours();
+  const mm = utc ? d.getUTCMinutes() : d.getMinutes();
+  // TickMarkType: 0 Year, 1 Month, 2 DayOfMonth, 3 Time, 4 TimeWithSeconds
+  if (tickType === 0) return `${year}`;
+  if (tickType === 1) return months[month] ?? '';
+  if (tickType === 2) return `${day}`;
+  return `${pad(hh)}:${pad(mm)}`;
+}
 
-  const colShortEntryData = columns.findIndex((el) => el === '_enter_short_signal_close');
-  const colShortExitData = columns.findIndex((el) => el === '_exit_short_signal_close');
+/** Price precision from the data, so BTC shows 2 decimals and PEPE shows 8. */
+function pricePrecision(closes: number[]): { precision: number; minMove: number } {
+  const sample = closes.filter((v) => typeof v === 'number' && v > 0).slice(-200);
+  const median = sample.sort((a, b) => a - b)[Math.floor(sample.length / 2)] ?? 1;
+  let precision = 2;
+  if (median < 1) precision = Math.min(10, Math.max(4, Math.ceil(-Math.log10(median)) + 3));
+  else if (median < 10) precision = 4;
+  else if (median < 1000) precision = 3;
+  return { precision, minMove: 1 / 10 ** precision };
+}
 
-  // Subplots without any of their columns in this dataset are left out (e.g. a strategy plot
-  // config covering several kinds of pairs), instead of drawing empty panes.
-  const visibleSubplots = Object.entries(props.plotConfig.subplots ?? {}).filter(([, value]) =>
-    Object.keys(value).some((col) => columns.includes(col)),
-  );
-  const subplotCount = visibleSubplots.length + 1;
+function fmt(value: unknown, precision = 4): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  const abs = Math.abs(value);
+  if (abs !== 0 && abs < 0.001) return value.toPrecision(4);
+  return value.toLocaleString(undefined, { maximumFractionDigits: precision });
+}
 
-  if (Array.isArray(chartOptions.value?.dataZoom)) {
-    // Only set zoom once ...
-    if (initial) {
-      // Add 2 candles to the initial zoom to allow for a "scroll past" effect
-      const startingZoom = (1 - (props.startCandleCount + 2) / props.dataset.length) * 100;
-      chartOptions.value.dataZoom.forEach((el, i) => {
-        if (chartOptions.value && chartOptions.value.dataZoom) {
-          chartOptions.value.dataZoom[i].start = startingZoom;
-        }
-      });
-    } else {
-      // Remove start/end settings after chart initialization to avoid chart resetting
-      chartOptions.value.dataZoom.forEach((el, i) => {
-        if (chartOptions.value && chartOptions.value.dataZoom) {
-          delete chartOptions.value.dataZoom[i].start;
-          delete chartOptions.value.dataZoom[i].end;
-        }
-      });
-    }
-  }
-  let dataset = props.heikinAshi
-    ? heikinAshiDataset(columns, props.dataset.data)
-    : props.dataset.data.slice();
+function fmtVolume(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  const abs = Math.abs(value);
+  if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${(value / 1e3).toFixed(2)}K`;
+  return value.toFixed(2);
+}
 
-  diffCols.value.forEach(([colFrom, colTo]) => {
-    if (colFrom && colTo) {
-      // Enhance dataset with diff columns for area plots
-      dataset = calculateDiff(columns, dataset, colFrom, colTo);
-    }
-  });
-  // Add new rows to end to allow slight "scroll past"
-  const scrollPastLength = 5;
-  const lastColDate = dataset[dataset.length - 1]?.[colDate];
-  if (lastColDate) {
-    const newArray = Array(scrollPastLength);
-    newArray[colDate] = lastColDate + props.dataset.timeframe_ms * scrollPastLength;
-    dataset.push(newArray);
-  }
+function withAlpha(hex: string, alpha: number): string {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m || !m[1]) return hex;
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
 
-  const options: EChartsOption = {
-    dataset: {
-      source: dataset,
+function destroyChart() {
+  resizeObserver?.disconnect();
+  resizeObserver = undefined;
+  chart?.remove();
+  chart = undefined;
+  candleSeries = undefined;
+  volumeSeries = undefined;
+  markers = undefined;
+  priceLines = [];
+  indicatorSeries = [];
+}
+
+function createChartInstance() {
+  destroyChart();
+  if (!container.value || !hasData.value) return;
+  const leftLabels = props.labelSide === 'left';
+  chart = createChart(container.value, {
+    autoSize: true,
+    layout: {
+      background: { color: 'transparent' },
+      textColor: textColor.value,
+      fontFamily: 'inherit',
+      fontSize: 11,
+      attributionLogo: true,
+      panes: { separatorColor: borderColor.value, separatorHoverColor: withAlpha('#2962ff', 0.3) },
     },
-    grid: [
-      {
-        left: MARGINLEFT,
-        right: MARGINRIGHT,
-        // Grid Layout from bottom to top
-        bottom: `${subplotCount * SUBPLOTHEIGHT + 2}%`,
-      },
-      {
-        // Volume
-        left: MARGINLEFT,
-        right: MARGINRIGHT,
-        // Grid Layout from bottom to top
-        bottom: `${subplotCount * SUBPLOTHEIGHT}%`,
-        height: `${SUBPLOTHEIGHT}%`,
-      },
-    ],
+    grid: {
+      vertLines: { color: gridColor.value },
+      horzLines: { color: gridColor.value },
+    },
+    crosshair: { mode: CrosshairMode.Normal },
+    rightPriceScale: { visible: !leftLabels, borderColor: borderColor.value },
+    leftPriceScale: { visible: leftLabels, borderColor: borderColor.value },
+    timeScale: {
+      borderColor: borderColor.value,
+      timeVisible: true,
+      secondsVisible: false,
+      rightOffset: 5,
+      tickMarkFormatter: tickMark,
+    },
+    localization: { timeFormatter: (t: Time) => formatTime(t) },
+  });
+  chart.subscribeCrosshairMove(onCrosshairMove);
+  // Pane heights change with the container: keep each pane's legend at the top of its pane
+  resizeObserver = new ResizeObserver(() => requestAnimationFrame(() => setLegend(hoverTime)));
+  resizeObserver.observe(container.value);
+  buildSeries(true);
+}
 
-    series: [
-      {
-        name: 'Candles',
-        type: 'candlestick',
-        barWidth: '80%',
-        itemStyle: {
-          color: upColor,
-          color0: downColor,
-          borderColor: upBorderColor,
-          borderColor0: downBorderColor,
-        },
-        encode: {
-          x: colDate,
-          // open, close, low, high
-          y: [colOpen, colClose, colLow, colHigh],
-        },
-      },
-      {
-        name: 'Volume',
-        type: 'bar',
-        xAxisIndex: 1,
-        yAxisIndex: 1,
-        itemStyle: {
-          color: '#777777',
-        },
-        large: true,
-        encode: {
-          x: colDate,
-          y: colVolume,
-        },
-      },
-    ],
-    xAxis: [
-      {
-        type: 'time',
-        axisLine: { onZero: false },
-        axisTick: { show: true },
-        axisLabel: { show: true },
-        axisPointer: {
-          label: { show: false },
-        },
-        position: 'top',
-        splitLine: { show: false },
-        splitNumber: 20,
-        min: 'dataMin',
-        max: 'dataMax',
-      },
-      {
-        type: 'time',
-        gridIndex: 1,
-        axisLine: { onZero: false },
-        axisTick: { show: false },
-        axisLabel: { show: false },
-        axisPointer: {
-          label: { show: false },
-        },
-        splitLine: { show: false },
-        splitNumber: 20,
-        min: 'dataMin',
-        max: 'dataMax',
-      },
-    ],
-    yAxis: [
-      {
-        scale: true,
-        max: (value) => {
-          return formatDecimal(value.max + (value.max - value.min) * 0.02);
-        },
-        min: (value) => {
-          return formatDecimal(value.min - (value.max - value.min) * 0.04);
-        },
-        name: ' ', // Necessary to avoid layout shift
-        nameLocation: 'middle',
-        nameGap: NAMEGAP,
-        axisLine: { show: showAxisLine },
-        axisLabel: {
-          hideOverlap: true,
-          overflow: 'truncate',
-        },
-        position: props.labelSide,
-      },
-      {
-        scale: true,
-        gridIndex: 1,
-        splitNumber: 2,
-        name: 'volume',
-        nameLocation: 'middle',
-        position: props.labelSide,
-        nameGap: NAMEGAP,
-        axisLabel: { show: false },
-        axisLine: { show: showAxisLine },
-        axisTick: { show: false },
-        splitLine: { show: false },
-      },
-    ],
-  };
+function priceScaleId() {
+  return props.labelSide === 'left' ? 'left' : 'right';
+}
 
-  if (Array.isArray(options.series)) {
-    const areaSeries = generateMarkAreaSeries(
-      props.dataset,
-      props.showMarkArea,
-      props.plotConfig.options?.markAreaZIndex,
+/** (Re)create all series from the dataset and plot config. */
+function buildSeries(initial: boolean) {
+  if (!chart || !hasData.value) return;
+  const ds = props.dataset;
+  const columns = ds.columns;
+  const col = (name: string) => columns.indexOf(name);
+  const colDate = col('__date_ts');
+  const [colOpen, colHigh, colLow, colClose, colVolume] = [
+    'open',
+    'high',
+    'low',
+    'close',
+    'volume',
+  ].map(col) as [number, number, number, number, number];
+  if (colDate < 0 || colOpen < 0) return;
+
+  // Remove previous series (keeps the chart, its zoom and panes' sizes where possible)
+  for (const s of indicatorSeries) chart.removeSeries(s.series);
+  indicatorSeries = [];
+  // markers and price lines belong to the candle series: drop them with it
+  markers?.detach();
+  markers = undefined;
+  priceLines = [];
+  if (candleSeries) chart.removeSeries(candleSeries);
+  if (volumeSeries) chart.removeSeries(volumeSeries);
+  while (chart.panes().length > 1) chart.removePane(chart.panes().length - 1);
+
+  const rows: number[][] = props.heikinAshi
+    ? heikinAshiDataset(columns.slice(), ds.data as number[][])
+    : (ds.data as number[][]);
+
+  // Strictly increasing times (Lightweight Charts requires it)
+  const ordered: number[][] = [];
+  let lastTs = -1;
+  for (const r of rows) {
+    const ts = r[colDate];
+    if (typeof ts !== 'number' || ts <= lastTs) continue;
+    ordered.push(r);
+    lastTs = ts;
+  }
+
+  const { precision, minMove } = pricePrecision(ordered.map((r) => r[colClose] as number));
+  const scaleId = priceScaleId();
+
+  candleSeries = chart.addSeries(CandlestickSeries, {
+    upColor: props.colorUp,
+    downColor: props.colorDown,
+    borderUpColor: props.colorUp,
+    borderDownColor: props.colorDown,
+    wickUpColor: props.colorUp,
+    wickDownColor: props.colorDown,
+    priceScaleId: scaleId,
+    priceFormat: { type: 'price', precision, minMove },
+  });
+  candleSeries.setData(
+    ordered.map((r) => ({
+      time: toTime(r[colDate] as number),
+      open: r[colOpen] as number,
+      high: r[colHigh] as number,
+      low: r[colLow] as number,
+      close: r[colClose] as number,
+    })),
+  );
+  candleSeries.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.22 } });
+
+  if (colVolume >= 0) {
+    volumeSeries = chart.addSeries(HistogramSeries, {
+      priceScaleId: 'volume',
+      priceFormat: { type: 'volume' },
+      lastValueVisible: false,
+      priceLineVisible: false,
+    });
+    volumeSeries
+      .priceScale()
+      .applyOptions({ scaleMargins: { top: 0.82, bottom: 0 }, visible: false });
+    volumeSeries.setData(
+      ordered.map((r) => ({
+        time: toTime(r[colDate] as number),
+        value: (r[colVolume] as number) ?? 0,
+        color: withAlpha(
+          (r[colClose] as number) >= (r[colOpen] as number) ? props.colorUp : props.colorDown,
+          0.45,
+        ),
+      })),
     );
-
-    if (areaSeries) {
-      options.series.push(areaSeries);
-    }
-    const signalConfigs = [
-      {
-        colData: colEntryData,
-        name: 'Entry',
-        symbol: 'triangle',
-        symbolSize: 10,
-        color: buySignalColor,
-        tooltipPrefix: 'Long entry',
-        colTooltip: colEnterTag,
-      },
-      {
-        colData: colExitData,
-        name: 'Exit',
-        symbol: 'diamond',
-        symbolSize: 8,
-        color: sellSignalColor,
-        tooltipPrefix: 'Long exit',
-        colTooltip: colExitTag,
-      },
-      {
-        colData: colShortEntryData,
-        name: 'Entry',
-        symbol: 'triangle',
-        symbolSize: 10,
-        symbolRotate: 180,
-        color: shortEntrySignalColor,
-        tooltipPrefix: 'Short entry',
-        colTooltip: colEnterTag,
-      },
-      {
-        colData: colShortExitData,
-        name: 'Exit',
-        symbol: 'pin',
-        symbolSize: 8,
-        color: shortexitSignalColor,
-        tooltipPrefix: 'Short exit',
-        colTooltip: colExitTag,
-      },
-    ];
-
-    for (const signal of signalConfigs) {
-      if (signal.colData >= 0) {
-        options.series.push({
-          name: signal.name,
-          type: 'scatter',
-          symbol: signal.symbol,
-          symbolSize: signal.symbolSize,
-          symbolRotate: signal.symbolRotate ?? 0,
-          xAxisIndex: 0,
-          yAxisIndex: 0,
-          // Read by the tooltip formatter (candleTooltip.ts).
-          ...({ __tipLabel: signal.tooltipPrefix, __tipTagCol: signal.colTooltip } as object),
-          itemStyle: {
-            color: signal.color,
-          },
-          tooltip: {
-            valueFormatter: (value) => {
-              if (Array.isArray(value)) {
-                if (value.length > 0 && value[0]) {
-                  // If tag column number get's too high, we get the full list as second argument (for no good reason)
-                  const tag = Array.isArray(value[1])
-                    ? value[1][signal.colTooltip]?.toString()
-                    : value[1]?.toString();
-                  const tagShort = tag.substring(0, 100);
-
-                  // Show both value and tag
-                  return `${signal.tooltipPrefix} ${value[0]} ${tagShort ? `(${tagShort})` : ''}`;
-                }
-                // fall back to empty output if tag ain't set.
-                return '';
-              }
-              // Fallback for single value
-              return value ? `${signal.tooltipPrefix} ${value}` : '';
-            },
-          },
-          encode: {
-            x: colDate,
-            y: signal.colData,
-            tooltip:
-              signal.colTooltip >= 0 ? [signal.colData, signal.colTooltip] : [signal.colData],
-          },
-        });
-      }
-    }
   }
 
-  if ('main_plot' in props.plotConfig) {
-    Object.entries(props.plotConfig.main_plot).forEach(([key, value]) => {
-      const col = columns.findIndex((el) => el === key);
-      if (col > 0) {
-        addLegend(key);
-        if (Array.isArray(options.series)) {
-          options.series.push(generateCandleSeries(colDate, col, key, value));
-
-          if (value.fill_to) {
-            // Assign
-            const fillColKey = `${key}-${value.fill_to}`;
-            const fillCol = columns.findIndex((el) => el === fillColKey);
-            const fillValue: IndicatorConfig = {
-              color: value.color,
-              type: ChartType.line,
-            };
-            const areaSeries = generateAreaCandleSeries(colDate, fillCol, key, fillValue, 0);
-
-            const currentSeries = options.series[options.series.length - 1];
-            if (currentSeries) {
-              currentSeries['stack'] = key;
-            }
-            options.series.push(areaSeries);
-          }
-          options.series.splice(options.series.length - 1, 0);
-        }
-      } else {
-        console.log(`element ${key} for main plot not found in columns.`);
-      }
-    });
-  }
-
-  // START Subplots
-  if (visibleSubplots.length > 0) {
-    let plotIndex = 2;
-    tooltipCtx.paneNames = {};
-    visibleSubplots.forEach(([key, value]) => {
-      tooltipCtx.paneNames[plotIndex] = key;
-      // define yaxis
-
-      // Subplots are added from bottom to top - only the "bottom-most" plot stays at the bottom.
-      // const currGridIdx = totalSubplots - plotIndex > 1 ? totalSubplots - plotIndex : plotIndex;
-      const currGridIdx = plotIndex;
-      if (Array.isArray(options.yAxis) && options.yAxis.length <= plotIndex) {
-        options.yAxis.push({
-          scale: true,
-          gridIndex: currGridIdx,
-          name: key,
-          position: props.labelSide,
-          nameLocation: 'middle',
-          nameGap: NAMEGAP,
-          axisLabel: {
-            show: true,
-            hideOverlap: true,
-            overflow: 'truncate',
-          },
-          axisLine: { show: showAxisLine },
-          axisTick: { show: false },
-          splitLine: { show: false },
-        });
-      }
-      if (Array.isArray(options.xAxis) && options.xAxis.length <= plotIndex) {
-        options.xAxis.push({
-          type: 'time',
-          gridIndex: currGridIdx,
-          axisLine: { onZero: false },
-          axisTick: { show: false },
-          axisLabel: { show: false },
-          axisPointer: {
-            label: { show: false },
-          },
-          splitLine: { show: false },
-          splitNumber: 20,
-        });
-      }
-      if (Array.isArray(chartOptions.value.dataZoom)) {
-        // Must be set on the chartOptions object - options doesn't have dataZoom at this point
-        chartOptions.value.dataZoom.forEach((el) =>
-          el.xAxisIndex && Array.isArray(el.xAxisIndex) ? el.xAxisIndex.push(plotIndex) : null,
-        );
-      }
-      if (options.grid && Array.isArray(options.grid)) {
-        options.grid.push({
-          left: MARGINLEFT,
-          right: MARGINRIGHT,
-          bottom: `${(subplotCount - plotIndex + 1) * SUBPLOTHEIGHT}%`,
-          height: `${SUBPLOTHEIGHT}%`,
-        });
-      }
-      Object.entries(value).forEach(([sk, sv]) => {
-        // entries per subplot
-        const col = columns.findIndex((el) => el === sk);
-        if (col > 0) {
-          addLegend(sk);
-          if (options.series && Array.isArray(options.series)) {
-            options.series.push(generateCandleSeries(colDate, col, sk, sv, plotIndex));
-            if (sv.fill_to) {
-              // Assign
-              const fillColKey = `${sk}-${sv.fill_to}`;
-              const fillCol = columns.findIndex((el) => el === fillColKey);
-              const fillValue: IndicatorConfig = {
-                color: sv.color,
-                type: ChartType.line,
-              };
-              const areaSeries = generateAreaCandleSeries(
-                colDate,
-                fillCol,
-                sk,
-                fillValue,
-                plotIndex,
-              );
-              const currentSeries = options.series[options.series.length - 1];
-              if (currentSeries) {
-                currentSeries['stack'] = sk;
-              }
-              options.series.push(areaSeries);
-            }
-            options.series.splice(options.series.length - 1, 0);
-          }
-        } else {
-          console.log(`element ${sk} was not found in the columns.`);
-        }
-      });
-
-      plotIndex += 1;
-    });
-  }
-  // END Subplots
-  // Last subplot should show xAxis labels
-  // if (options.xAxis && Array.isArray(options.xAxis)) {
-  //   options.xAxis[options.xAxis.length - 1].axisLabel.show = true;
-  //   options.xAxis[options.xAxis.length - 1].axisTick.show = true;
-  // }
-  if (Array.isArray(options.grid)) {
-    // Last subplot is bottom
-    const localGrid = options.grid[options.grid.length - 1];
-    if (localGrid) {
-      // Last subplot is bottom
-      localGrid.bottom = '50px';
-      delete localGrid.top;
-    }
-  }
-
-  const nameTrades = 'Trades';
-  // Insert trades into legend, after the default columns
-  addLegend(nameTrades, 4);
-  const tradesSeries: ScatterSeriesOption = generateTradeSeries(
-    nameTrades,
-    props.theme,
-    props.dataset,
-    filteredTrades.value,
-  );
-  if (props.showCurrentPrice) {
-    const openTrade = filteredTrades.value.find((trade) => trade.is_open && trade.current_rate);
-    appendCurrentPriceLine(tradesSeries, openTrade?.current_rate, '#4c9aff');
-  }
-  if (Array.isArray(options.series)) {
-    options.series.push(tradesSeries);
-  }
-
-  // Hand the current data to the tooltip formatter.
-  tooltipCtx.series = (Array.isArray(options.series) ? options.series : []) as TooltipSeries[];
-  tooltipCtx.dataset = dataset;
-  tooltipCtx.cols = { open: colOpen, high: colHigh, low: colLow, close: colClose };
-
-  // Merge this into original data
-  Object.assign(chartOptions.value, options);
-  // console.log('chartOptions', chartOptions.value);
-  candleChart.value?.setOption(chartOptions.value, {
-    replaceMerge: ['series', 'grid', 'yAxis', 'xAxis', 'legend'],
-    notMerge: initial,
-  });
-}
-
-const TOOLTIP_TEXT_COLOR = '#e7ebf0';
-function initializeChartOptions() {
-  // Ensure we start empty.
-  candleChart.value?.setOption({}, { notMerge: true });
-
-  chartOptions.value = {
-    title: [
-      {
-        // text: this.chartTitle,
-        show: false,
-      },
-    ],
-    backgroundColor: 'rgba(0, 0, 0, 0)',
-    useUTC: props.useUTC,
-    animation: false,
-    legend: {
-      // Initial legend, further entries are pushed to the below list
-      data: ['Candles', 'Volume', 'Entry', 'Exit'],
-      right: '1%',
-      top: 0,
-      type: 'scroll',
-      pageTextStyle: {
-        color: props.theme === 'dark' ? '#dedede' : '#333',
-      },
-      pageIconColor: props.theme === 'dark' ? '#aaa' : '#2f4554',
-      pageIconInactiveColor: props.theme === 'dark' ? '#2f4554' : '#aaa',
-    },
-    tooltip: {
-      show: true,
-      trigger: 'axis',
-      // HTML tooltip (see utils/charts/candleTooltip.ts): ALL series of every subplot at the
-      // hovered candle, not only the pane under the cursor, so you can see which indicator
-      // blocks an entry. Confined to the chart so it never scrolls the page.
-      renderMode: 'html',
-      formatter: (params) => {
-        try {
-          const rows = Array.isArray(params) ? params : params ? [params] : [];
-          const first = rows[0] as { dataIndex?: number; axisValueLabel?: string } | undefined;
-          const di = first?.dataIndex;
-          return formatCandleTooltip({
-            series: tooltipCtx.series,
-            row: di !== undefined ? tooltipCtx.dataset[di] : undefined,
-            header: first?.axisValueLabel ?? '',
-            cols: tooltipCtx.cols,
-            paneNames: tooltipCtx.paneNames,
-            candleColor: upColor,
-          });
-        } catch {
-          return ' ';
-        }
-      },
-      backgroundColor: 'rgba(18, 22, 28, 0.94)',
-      borderColor: '#2a313b',
-      borderWidth: 1,
-      textStyle: { color: TOOLTIP_TEXT_COLOR, fontSize: 12 },
-      // Stay inside the chart: no page scroll, and visible in full screen.
-      confine: true,
-      extraCssText: 'max-height: calc(100% - 16px); overflow: hidden;',
-
-      axisPointer: {
-        type: 'cross',
-        lineStyle: {
-          color: '#cccccc',
-          width: 1,
-          opacity: 1,
+  const addIndicator = (key: string, cfg: IndicatorConfig, paneIndex: number, paneName: string) => {
+    const c = col(key);
+    if (c < 0 || !chart) return;
+    const opacity = Number((cfg as { opacity?: number }).opacity);
+    const baseColor = cfg.color || randomColor();
+    // plot_config may carry an opacity (not in the IndicatorConfig type)
+    const color = opacity > 0 && opacity < 1 ? withAlpha(baseColor, opacity) : baseColor;
+    let series: ISeriesApi<SeriesType>;
+    const common = {
+      priceScaleId: scaleId,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      title: '',
+      priceFormat: paneIndex === 0 ? { type: 'price' as const, precision, minMove } : undefined,
+    };
+    if (cfg.type === ChartType.bar) {
+      series = chart.addSeries(HistogramSeries, { ...common, color }, paneIndex);
+    } else if (cfg.type === ChartType.scatter) {
+      series = chart.addSeries(
+        LineSeries,
+        {
+          ...common,
+          color,
+          lineVisible: false,
+          pointMarkersVisible: true,
+          pointMarkersRadius: cfg.scatterSymbolSize ?? 2,
+          crosshairMarkerVisible: false,
         },
-      },
-      // positioning copied from https://echarts.apache.org/en/option.html#tooltip.position
-      position(pos, params, dom, rect, size) {
-        // tooltip will be fixed on the right if mouse hovering on the left,
-        // and on the left if hovering on the right. Pinned near the top so the
-        // full (possibly long) indicator list has room without scrolling.
-        const obj = { top: 8 };
-        const mouseIsLeft = pos[0] < size.viewSize[0] / 2;
-        obj[['left', 'right'][+mouseIsLeft]!] = mouseIsLeft ? MARGINRIGHT : MARGINLEFT;
-        return obj;
-      },
-    },
-    axisPointer: {
-      link: [{ xAxisIndex: 'all' }],
-      label: {
-        backgroundColor: '#777',
-      },
-    },
-
-    dataZoom: [
-      // Start values are recalculated once the data is known
-      {
-        type: 'inside',
-        xAxisIndex: [0, 1],
-        start: 80,
-        end: 100,
-      },
-      {
-        xAxisIndex: [0, 1],
-        bottom: 10,
-        start: 80,
-        end: 100,
-        ...dataZoomPartial,
-      },
-    ],
-    // visualMap: {
-    //   //  TODO: this would allow to colorize volume bars (if we'd want this)
-    //   //  Needs green / red indicator column in data.
-    //   show: true,
-    //   seriesIndex: 1,
-    //   dimension: 5,
-    //   pieces: [
-    //     {
-    //       max: 500000.0,
-    //       color: downColor,
-    //     },
-    //     {
-    //       min: 500000.0,
-    //       color: upColor,
-    //     },
-    //   ],
-    // },
+        paneIndex,
+      );
+    } else {
+      series = chart.addSeries(
+        LineSeries,
+        {
+          ...common,
+          color,
+          // plot_config may carry a line width (not in the IndicatorConfig type)
+          lineWidth: Math.min(4, Math.max(1, Number((cfg as { width?: number }).width) || 1)) as
+            | 1
+            | 2
+            | 3
+            | 4,
+          crosshairMarkerVisible: false,
+        },
+        paneIndex,
+      );
+    }
+    series.setData(
+      ordered.map((r) => {
+        const v = r[c];
+        const time = toTime(r[colDate] as number);
+        return typeof v === 'number' && Number.isFinite(v) ? { time, value: v } : { time };
+      }),
+    );
+    indicatorSeries.push({ key, pane: paneName, paneIndex, color, col: c, series });
   };
 
-  console.log('Initialized');
-  updateChart(true);
+  for (const [key, cfg] of Object.entries(props.plotConfig.main_plot ?? {})) {
+    addIndicator(key, cfg, 0, '');
+  }
+
+  // Subplots without any of their columns in this dataset are left out
+  const subplots = Object.entries(props.plotConfig.subplots ?? {}).filter(([, value]) =>
+    Object.keys(value).some((c) => columns.includes(c)),
+  );
+  subplots.forEach(([name, value], i) => {
+    for (const [key, cfg] of Object.entries(value)) addIndicator(key, cfg, i + 1, name);
+  });
+  const panes = chart.panes();
+  panes[0]?.setStretchFactor(Math.max(2, subplots.length * 0.9 + 1.5));
+  for (let i = 1; i < panes.length; i++) panes[i]?.setStretchFactor(1);
+
+  updateMarkers(ordered, colDate);
+  updatePriceLines();
+  setLegend(undefined);
+  // pane heights are known after the next layout
+  requestAnimationFrame(() => setLegend(hoverTime));
+
+  if (initial) {
+    const count = Math.max(20, props.startCandleCount || 100);
+    const n = ordered.length;
+    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - count - 2), to: n + 3 });
+  }
+}
+
+/** Entry / exit signals from the dataset and the trades' orders as candle markers. */
+function updateMarkers(ordered?: number[][], colDateIn?: number) {
+  if (!candleSeries || !hasData.value) return;
+  const ds = props.dataset;
+  const columns = ds.columns;
+  const colDate = colDateIn ?? columns.indexOf('__date_ts');
+  const rows = ordered ?? (ds.data as number[][]);
+  const showTags = props.plotConfig.options?.showTags !== false;
+  const colEnterTag = columns.indexOf('enter_tag');
+  const colExitTag = columns.indexOf('exit_tag');
+  const signalCols: {
+    col: number;
+    position: 'belowBar' | 'aboveBar';
+    shape: 'arrowUp' | 'arrowDown';
+    color: string;
+    tagCol: number;
+  }[] = [
+    {
+      col: columns.findIndex((c) => c === '_buy_signal_close' || c === '_enter_long_signal_close'),
+      position: 'belowBar',
+      shape: 'arrowUp',
+      color: ENTRY_COLOR,
+      tagCol: colEnterTag,
+    },
+    {
+      col: columns.findIndex((c) => c === '_sell_signal_close' || c === '_exit_long_signal_close'),
+      position: 'aboveBar',
+      shape: 'arrowDown',
+      color: EXIT_COLOR,
+      tagCol: colExitTag,
+    },
+    {
+      col: columns.indexOf('_enter_short_signal_close'),
+      position: 'aboveBar',
+      shape: 'arrowDown',
+      color: ENTRY_COLOR,
+      tagCol: colEnterTag,
+    },
+    {
+      col: columns.indexOf('_exit_short_signal_close'),
+      position: 'belowBar',
+      shape: 'arrowUp',
+      color: EXIT_COLOR,
+      tagCol: colExitTag,
+    },
+  ];
+
+  const list: SeriesMarker<Time>[] = [];
+  for (const r of rows) {
+    const ts = r[colDate];
+    if (typeof ts !== 'number') continue;
+    for (const s of signalCols) {
+      if (s.col < 0) continue;
+      const v = r[s.col];
+      if (v === null || v === undefined || (typeof v === 'number' && !Number.isFinite(v))) continue;
+      const tag = s.tagCol >= 0 ? r[s.tagCol] : undefined;
+      list.push({
+        time: toTime(ts),
+        position: s.position,
+        shape: s.shape,
+        color: s.color,
+        size: 0.6,
+        text: showTags && tag ? String(tag).substring(0, 30) : undefined,
+      });
+    }
+  }
+
+  // Trades: entry, position adjustments and exit at the order's fill price
+  const tfMs = ds.timeframe_ms || 60_000;
+  const startTs = ds.data_start_ts;
+  const stopTs = ds.data_stop_ts + tfMs;
+  const roundTf = (ts: number) => Math.floor(ts / tfMs) * tfMs;
+  for (const trade of filteredTrades.value) {
+    const color = trade.is_short ? SHORT_TRADE_COLOR : LONG_TRADE_COLOR;
+    const orders = trade.orders ?? [];
+    orders.forEach((order, j) => {
+      const orderTs =
+        order.order_filled_timestamp ??
+        ('order_timestamp' in order ? order.order_timestamp : trade.open_timestamp);
+      if (!orderTs) return;
+      const isEntry = j === 0;
+      const isExit =
+        !isEntry && j === orders.length - 1 && !trade.is_open && !!trade.close_timestamp;
+      const ts = roundTf(
+        isEntry
+          ? (trade.open_fill_timestamp ?? trade.open_timestamp)
+          : isExit
+            ? trade.close_timestamp!
+            : orderTs,
+      );
+      if (ts < startTs || ts > stopTs) return;
+      if (
+        !isEntry &&
+        !isExit &&
+        order.ft_order_side === 'stoploss' &&
+        !('filled' in order && (order.filled ?? 0) > 0)
+      )
+        return;
+      const buy = order.ft_order_side === 'buy';
+      let text = '';
+      if (isEntry)
+        text = `${trade.is_short ? 'Short' : 'Long'}${order.order_filled_timestamp ? '' : ' (open)'}`;
+      else if (isExit) text = formatPercent(trade.profit_ratio, 2);
+      list.push({
+        time: toTime(ts),
+        position: 'atPriceMiddle',
+        price: order.safe_price,
+        shape: isEntry || isExit ? (buy ? 'arrowUp' : 'arrowDown') : 'circle',
+        color: isExit ? ((trade.profit_ratio ?? 0) >= 0 ? props.colorUp : props.colorDown) : color,
+        size: isEntry || isExit ? 1.6 : 0.8,
+        text,
+      });
+    });
+  }
+  list.sort((a, b) => (a.time as number) - (b.time as number));
+  if (markers) markers.setMarkers(list);
+  else markers = createSeriesMarkers(candleSeries, list);
+}
+
+/** Price lines for an open trade on this pair: entry, stop-loss, liquidation, current rate. */
+function updatePriceLines() {
+  if (!candleSeries) return;
+  for (const l of priceLines) candleSeries.removePriceLine(l);
+  priceLines = [];
+  const open = filteredTrades.value.find((t) => t.is_open);
+  if (!open) return;
+  const add = (
+    price: number | undefined | null,
+    color: string,
+    title: string,
+    style = LineStyle.Dashed,
+  ) => {
+    if (!candleSeries || typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return;
+    priceLines.push(
+      candleSeries.createPriceLine({
+        price,
+        color,
+        lineWidth: 1,
+        lineStyle: style,
+        axisLabelVisible: true,
+        title,
+      }),
+    );
+  };
+  add(
+    open.open_rate,
+    open.is_short ? SHORT_TRADE_COLOR : LONG_TRADE_COLOR,
+    `${open.is_short ? 'Short' : 'Long'} entry`,
+    LineStyle.Solid,
+  );
+  add(open.stop_loss_abs, STOPLOSS_COLOR, 'Stop-loss');
+  add(open.liquidation_price, LIQUIDATION_COLOR, 'Liquidation');
+  if (props.showCurrentPrice)
+    add(open.current_rate, CURRENT_PRICE_COLOR, 'Current', LineStyle.Dotted);
+}
+
+function onCrosshairMove(param: MouseEventParams<Time>) {
+  hoverTime = param.time;
+  setLegend(param.time);
+}
+
+/** Fill the legend for the candle at `time` (or the last candle). */
+function setLegend(time: Time | undefined) {
+  if (!hasData.value) return;
+  const ds = props.dataset;
+  const columns = ds.columns;
+  const colDate = columns.indexOf('__date_ts');
+  const data = ds.data as number[][];
+  if (!data.length || colDate < 0) {
+    legend.value = undefined;
+    return;
+  }
+  let row = data[data.length - 1];
+  let prev = data[data.length - 2];
+  if (time !== undefined) {
+    const ms = (time as number) * 1000;
+    // data is sorted by time: binary search
+    let lo = 0;
+    let hi = data.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((data[mid]?.[colDate] as number) < ms) lo = mid + 1;
+      else hi = mid;
+    }
+    if (data[lo]?.[colDate] === ms) {
+      row = data[lo];
+      prev = data[lo - 1];
+    }
+  }
+  if (!row) return;
+  const ha = props.heikinAshi;
+  const get = (name: string) => row?.[columns.indexOf(name)];
+  const o = get('open') as number;
+  const c = get('close') as number;
+  const prevClose = prev?.[columns.indexOf('close')] as number | undefined;
+  const changeBase = typeof prevClose === 'number' ? prevClose : o;
+  const change = typeof c === 'number' && changeBase ? (c / changeBase - 1) * 100 : 0;
+  // Each pane's legend sits at the top of its pane, as in TradingView
+  const heights = chart?.panes().map((p) => p.getHeight()) ?? [];
+  const paneTop = (i: number) => heights.slice(0, i).reduce((a, b) => a + b, 0) + i;
+  const panes = new Map<string, LegendRow>();
+  for (const s of indicatorSeries) {
+    if (!panes.has(s.pane))
+      panes.set(s.pane, { pane: s.pane, top: paneTop(s.paneIndex), items: [] });
+    panes.get(s.pane)!.items.push({ name: s.key, color: s.color, value: fmt(row[s.col], 6) });
+  }
+  legend.value = {
+    time: formatTime(toTime(row[colDate] as number)),
+    o: fmt(o, 8),
+    h: fmt(get('high'), 8),
+    l: fmt(get('low'), 8),
+    c: fmt(c, 8),
+    v: fmtVolume(get('volume')),
+    change: `${change >= 0 ? '+' : ''}${change.toFixed(2)}%${ha ? ' (HA)' : ''}`,
+    up: change >= 0,
+    panes: [...panes.values()],
+  };
 }
 
 function updateSliderPosition() {
-  if (!props.sliderPosition) return;
-
-  const start = props.sliderPosition.startValue - props.dataset.timeframe_ms * 40;
+  if (!chart || !props.sliderPosition || !hasData.value) return;
+  const tf = props.dataset.timeframe_ms;
+  const start = props.sliderPosition.startValue - tf * 40;
   const end = props.sliderPosition.endValue
-    ? props.sliderPosition.endValue + props.dataset.timeframe_ms * 40
-    : props.sliderPosition.startValue + props.dataset.timeframe_ms * 80;
-  if (candleChart.value) {
-    candleChart.value.dispatchAction({
-      type: 'dataZoom',
-      dataZoomIndex: 0,
-      startValue: start,
-      endValue: end,
-    });
+    ? props.sliderPosition.endValue + tf * 40
+    : props.sliderPosition.startValue + tf * 80;
+  try {
+    chart.timeScale().setVisibleRange({ from: toTime(start), to: toTime(end) });
+  } catch {
+    // range outside the loaded data: ignore
   }
 }
 
-// const buyData = ref<number[][]>([]);
-// const sellData = ref<number[][]>([]);
-// createSignalData(colDate: number, colOpen: number, colBuy: number, colSell: number): void {
-// Calculate Buy and sell Series
-// if (!this.signalsCalculated) {
-//   // Generate Buy and sell array (using open rate to display marker)
-//   for (let i = 0, len = this.dataset.data.length; i < len; i += 1) {
-//     if (this.dataset.data[i][colBuy] === 1) {
-//       this.buyData.push([this.dataset.data[i][colDate], this.dataset.data[i][colOpen]]);
-//     }
-//     if (this.dataset.data[i][colSell] === 1) {
-//       this.sellData.push([this.dataset.data[i][colDate], this.dataset.data[i][colOpen]]);
-//     }
-//   }
-//   this.signalsCalculated = true;
-// }
-// }
-
 onMounted(() => {
-  initializeChartOptions();
+  createChartInstance();
+  updateSliderPosition();
 });
 
-watch([() => props.useUTC, () => props.theme, () => props.plotConfig], () =>
-  initializeChartOptions(),
+onBeforeUnmount(() => destroyChart());
+
+// Look and layout: rebuild the chart
+watch(
+  [
+    () => props.useUTC,
+    () => props.theme,
+    () => props.labelSide,
+    () => props.colorUp,
+    () => props.colorDown,
+  ],
+  () => createChartInstance(),
 );
+
+// Data: rebuild the series, keep the zoom
+watch([() => props.dataset, () => props.heikinAshi, () => props.plotConfig], () => {
+  if (!chart) createChartInstance();
+  else buildSeries(false);
+});
 
 watch(
   [
-    () => props.dataset,
-    () => props.heikinAshi,
-    () => props.showMarkArea,
+    () =>
+      filteredTrades.value
+        .map((t) => `${t.trade_id}:${t.is_open}:${t.orders?.length}:${t.stop_loss_abs}`)
+        .join(','),
     () => props.showCurrentPrice,
-    // The open trade's rate changes between candles too.
-    () => filteredTrades.value.find((trade) => trade.is_open)?.current_rate,
+    () => filteredTrades.value.find((t) => t.is_open)?.current_rate,
   ],
-  () => updateChart(),
+  () => {
+    updateMarkers();
+    updatePriceLines();
+  },
 );
 
 watch(
@@ -810,17 +694,121 @@ watch(
 </script>
 
 <template>
-  <div class="h-full w-full">
-    <ECharts v-if="hasData" ref="candleChart" :theme="theme" autoresize manual-update />
+  <div class="ft-tvchart h-full w-full">
+    <div ref="container" class="ft-tvchart-canvas" />
+    <div v-if="legend" class="ft-tvchart-legend">
+      <div class="ft-tvchart-legend-title">
+        <span class="font-semibold">{{ dataset.pair }}</span>
+        <span class="opacity-70">· {{ dataset.timeframe }} · {{ dataset.strategy }}</span>
+        <span class="opacity-70">· {{ legend.time }}{{ useUTC ? ' UTC' : '' }}</span>
+      </div>
+      <div class="ft-tvchart-legend-ohlc">
+        <span
+          >O <b :class="legend.up ? 'is-up' : 'is-down'">{{ legend.o }}</b></span
+        >
+        <span
+          >H <b :class="legend.up ? 'is-up' : 'is-down'">{{ legend.h }}</b></span
+        >
+        <span
+          >L <b :class="legend.up ? 'is-up' : 'is-down'">{{ legend.l }}</b></span
+        >
+        <span
+          >C <b :class="legend.up ? 'is-up' : 'is-down'">{{ legend.c }}</b></span
+        >
+        <b :class="legend.up ? 'is-up' : 'is-down'">{{ legend.change }}</b>
+        <span
+          >Vol <b>{{ legend.v }}</b></span
+        >
+      </div>
+      <div
+        v-for="p in legend.panes.filter((x) => !x.pane)"
+        :key="p.pane"
+        class="ft-tvchart-legend-pane"
+      >
+        <span v-for="it in p.items" :key="it.name" class="ft-tvchart-legend-item">
+          <i :style="{ background: it.color }" />{{ it.name }} <b>{{ it.value }}</b>
+        </span>
+      </div>
+    </div>
+    <template v-if="legend">
+      <div
+        v-for="p in legend.panes.filter((x) => x.pane)"
+        :key="p.pane"
+        class="ft-tvchart-legend ft-tvchart-legend-sub"
+        :style="{ top: `${p.top + 2}px` }"
+      >
+        <div class="ft-tvchart-legend-pane">
+          <span class="ft-tvchart-legend-pane-name">{{ p.pane }}</span>
+          <span v-for="it in p.items" :key="it.name" class="ft-tvchart-legend-item">
+            <i :style="{ background: it.color }" />{{ it.name }} <b>{{ it.value }}</b>
+          </span>
+        </div>
+      </div>
+    </template>
   </div>
 </template>
 
 <style scoped lang="css">
-.echarts {
-  width: 100%;
+.ft-tvchart {
+  position: relative;
   min-height: 200px;
-  /* TODO: height calculation is not working correctly - uses min-height for now */
-  /* height: 600px; */
-  height: 100%;
+}
+.ft-tvchart-canvas {
+  position: absolute;
+  inset: 0;
+}
+.ft-tvchart-legend {
+  position: absolute;
+  top: 4px;
+  left: 8px;
+  z-index: 3;
+  max-width: calc(100% - 90px);
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  color: v-bind(textColor);
+}
+.ft-tvchart-legend-ohlc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
+.ft-tvchart-legend-sub {
+  font-size: 11px;
+  line-height: 1.3;
+}
+.ft-tvchart-legend-sub .ft-tvchart-legend-pane,
+.ft-tvchart-legend-title,
+.ft-tvchart-legend-ohlc {
+  background: v-bind(legendBg);
+  border-radius: 3px;
+  padding: 0 4px;
+  width: fit-content;
+}
+.ft-tvchart-legend-pane {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  opacity: 0.95;
+}
+.ft-tvchart-legend-pane-name {
+  opacity: 0.6;
+}
+.ft-tvchart-legend-item i {
+  display: inline-block;
+  width: 8px;
+  height: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.ft-tvchart-legend b {
+  font-weight: 600;
+}
+.is-up {
+  color: v-bind('props.colorUp');
+}
+.is-down {
+  color: v-bind('props.colorDown');
 }
 </style>

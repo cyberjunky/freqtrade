@@ -147,6 +147,16 @@ watch(
   },
 );
 
+// The strategy's plot config arrives after the first candle request, and the candles only carry
+// the columns asked for: fetch again when the plot config needs other columns.
+watch(
+  () => [...plotStore.usedColumns].sort().join(','),
+  (newCols, oldCols) => {
+    if (newCols === oldCols || botStore.activeBot.plotMultiPairs.length === 0) return;
+    if (!props.historicView || props.reloadDataOnSwitch) refresh();
+  },
+);
+
 watch(
   () => settingsStore.multiPairSelection,
   () => {
