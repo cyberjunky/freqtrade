@@ -93,6 +93,13 @@ download, bundled leverage tiers, margin-interest formula), `DelistFilter`, `pro
 new-config wizard and the exchange tests are back exactly as on `improvements`. No exchange
 behaviour differs from `improvements` except for the changes listed in section 4.
 
+**BloFin spot mode (`15e0d278b`).** The BloFin adapter also runs `trading_mode: spot`; futures
+(isolated) stays the default. BloFin has a spot REST API, ccxt only lacked the wiring, so
+`requirements.txt` installs ccxt from a fork (`cyberjunky/ccxt@blofin-spot`, 4.5.95 + spot) until
+that is upstream. Spot and swap share instrument ids (`BTC-USDT`), so spot mode pins ccxt's
+`defaultType` to spot: markets, tickers and the balance account resolve to spot. Orders are read
+from the native spot order-detail endpoint and candles from `spot/market/candles`.
+
 ### 2.6 Legacy commands ✅
 
 - **`strategy-updater`** (the interface v2 to v3 converter): removed at first, then restored
@@ -144,6 +151,8 @@ started.
 | A15 | 📋 | **Maintenance-margin tier looked up with the margin, not the position size (known, not fixed).** `get_maintenance_ratio_and_amt(pair, stake_amount)` expects the notional value but is called with `trade.stake_amount` (the margin) in `exchange.py`, `binance.py`, `bybit.py`, `bitget.py` and `blofin.py`. At 5x a 2,000 USDT stake is 10,000 notional; the lookup uses 2,000 and can pick a lower tier, which puts the estimated liquidation price about 0.1-0.5 % of price further away. Same code upstream. | Backtest and dry-run liquidation estimates for large leveraged positions only; live fetches the real position from the exchange. |
 | A16 | ✅ | **Blofin failed to start.** `blofin.py` sets `ws_enabled: False` (a plain boolean); the per-stream normalization only ran when the config had `_ft_has_params`, so `Exchange.__init__` crashed with `TypeError: 'bool' object is not subscriptable`. `build_ft_has` now always normalizes `ws_enabled`. | Blofin (and any exchange class with a boolean `ws_enabled`) loads again for trade, download-data, list-pairs and backtesting. |
 | A17 | ✅ | **Slow informative timeframe on a short frame no longer NaN.** `merge_informative_pair` attaches an informative candle at its close (a 1d candle at 23:59 on 1m) and then forward-fills; the rows before the first match are filled from the candle before it, but only if at least one row matched. A frame shorter than the informative timeframe can contain no close at all (a 1d informative on 1m when the analysed candles do not span 23:59 UTC): nothing matched, every informative column stayed NaN, and every condition on it was silently false. Now, if nothing matched, the last informative candle that closed before the frame starts is used, provided it is still the current one there; stale informative data stays NaN (`test_merge_informative_pair_no_overlap`). The `@informative` decorator uses the same path. Same code upstream. | Live and dry-run strategies that merge a slow timeframe (1d, 4h) onto a short frame. Found on cyberstobb (1m, 30-day 1d volume filter): no entry all day on 97 pairs, although the signal fired 314 times. Backtests are unaffected in practice (their frames span many days). `test_merge_informative_pair_no_close_in_window`. |
+| A18 | ✅ | **`backtest()` honours its start and end date (`9433c5a05`).** It walked every pair from the first loaded row whatever `start_date` was given, so a window shorter than the loaded data replayed older candles as if they were current and force-closed at the end of the data. Rows are now cut to `[start_date, end_date]` and the data provider's index is offset by the rows dropped. | Callers that load more data than they backtest (Freqle's replay runner). The `backtesting` command and hyperopt pass the full range and are unchanged. |
+| A19 | ✅ | **No silent gaps in BloFin candle downloads (`51d58af92`).** freqtrade fetches all history pages at once; a page that still fails after its retries is only logged as a warning and left out, so the file gets a hole of exactly one page (15 days of 15m candles) while the download reports success. A BTC/USDT spot download on 2026-12-01 had six such holes. The BloFin adapter now fetches every failed page, and every empty page between pages with data, again one at a time (3 attempts). A page that keeps failing stops the download with the dates it misses; one that stays empty is logged as an error. Empty pages before a pair's listing are normal and left alone. | BloFin backtests on downloaded data. **Data downloaded before this fix can have holes; re-download it (`download-data --erase`) before trusting a backtest on it.** `tests/exchange/test_blofin.py`. |
 | A4 | Not changed | A resting limit order that the next candle gaps through never fills in backtest, while live it would fill at the open. Left as is: the current behaviour is the conservative one (it misses favourable fills), and filling at a different price than the order's would touch stake and cost bookkeeping. | — |
 | A5 | Not changed | Backtest applies the higher of maker and taker fee to every order. Left as is: whether a limit order at the market price ends up maker or taker live is not knowable from candles, so the worst case is the honest assumption. | — |
 
@@ -168,6 +177,7 @@ started.
 | C4 | Not changed | The on-exchange stoploss is cancelled before `confirm_trade_exit` is asked and the exit order placed. Left as is: on spot the stoploss locks the balance the exit amount is computed from, so it has to be cancelled first, and if the exit is denied the stoploss is re-placed on the next loop a few seconds later. |
 | C5 | Not changed | The dry-run order store keeps every order for the life of the process. Left as is: dropping closed orders would make a later lookup rebuild them from the database and re-run the fill simulation, which can change a fill that already happened. The memory cost is one small record per order. |
 | C6 | ✅ | **Strategies with uncopyable parameters load again.** Upstream gives each strategy instance its own copy of the class-level hyperopt parameters (`_ft_copy_parameters`, so a value set on one strategy does not leak into another that shares a base class), with `deepcopy`. A parameter holding something that cannot be deep-copied made the strategy fail to load at all, in every mode: `CategoricalParameter([ta.SMA, ta.EMA])` (TA-Lib functions hold a thread-local: `cannot pickle '_thread._local' object`) or `CategoricalParameter(ma_types.keys())` (`cannot pickle 'dict_keys' object`). The same in `ft_load_hyper_params`, which deep-copied `buy_params` / `sell_params` (discordsocialist holds `ta.SMA` there). Both now copy what can be copied, give a parameter object its own shallow copy (its value doesn't leak), and share the rest: a copied function would no longer equal itself and a `CategoricalParameter` would reject it. | Found on 46 public League strategies (the SMAOffset family, discordsocialist, ..) right after the sandbox moved to lite; with upstream 2026.10 they loaded. `tests/strategy/test_hyper_copy_parameters.py`. |
+| C7 | ✅ | **In-memory SQLite works again (`ed06a8396`).** The wider SQLite connection pool (see [IMPROVEMENTS.md](IMPROVEMENTS.md)) was applied to every `sqlite:///` URL. An in-memory database written as one (`sqlite:///:memory:`, or `sqlite:///file:x?mode=memory&cache=shared&uri=true` as Freqle's replay runner uses) gets SQLAlchemy's `SingletonThreadPool`, which refuses `max_overflow` / `pool_timeout`: `init_db` raised a `TypeError` and every Freqle replay failed. Those URLs now keep their default pool. | Freqle replays and anything else using an in-memory database. |
 
 ### 4.4 Legacy code 📋
 
@@ -188,8 +198,9 @@ merges without committing and lists the three things to check first:
 - **Removed code coming back.** Upstream changes to FreqAI, plotting, webhook/Discord,
   producer/consumer or Edge are not taken; new files in those areas are
   `git rm`-ed from the merge.
-- **Lite's accuracy fixes.** Upstream changes to the files of A1-A17 (`backtesting.py`,
-  `interface.py`, `trade_model.py`, `freqtradebot.py`, `exchange.py`, `strategy_helper.py`) are
+- **Lite's accuracy fixes.** Upstream changes to the files of A1-A19 (`backtesting.py`,
+  `interface.py`, `trade_model.py`, `freqtradebot.py`, `exchange.py`, `blofin.py`,
+  `strategy_helper.py`) are
   read against the fix:
   the merge has to keep it, and an upstream rewrite of the same logic is ported onto it, not
   taken as is.
