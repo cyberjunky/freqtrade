@@ -297,7 +297,8 @@ of the end-to-end tests.
   axis, and volume coloured per candle.
 - The `plot_config` subplots get their own panes (resizable), each with a legend showing the values
   at the hovered candle. `main_plot` and subplot series are drawn as line, bar (histogram) or
-  scatter; `width` and `opacity` are honoured.
+  scatter; `width` and `opacity` are honoured. Boolean columns (signal and filter flags) are
+  plotted as 1 / 0, as the ECharts chart did; at first the new chart skipped them silently.
 - Entry and exit signals are markers with their tags. Trades are markers at the fill price (entry,
   adjustments, exit with its profit); an open trade gets price lines for entry, stop-loss,
   liquidation and the current rate.

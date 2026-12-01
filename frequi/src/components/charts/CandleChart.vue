@@ -166,8 +166,15 @@ function pricePrecision(closes: number[]): { precision: number; minMove: number 
   return { precision, minMove: 1 / 10 ** precision };
 }
 
-function fmt(value: unknown, precision = 4): string {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+/** A plottable value: finite numbers, and booleans (signal and filter columns) as 1 / 0. */
+function plotValue(value: unknown): number | undefined {
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function fmt(raw: unknown, precision = 4): string {
+  const value = plotValue(raw);
+  if (value === undefined) return '—';
   const abs = Math.abs(value);
   if (abs !== 0 && abs < 0.001) return value.toPrecision(4);
   return value.toLocaleString(undefined, { maximumFractionDigits: precision });
@@ -378,9 +385,9 @@ function buildSeries(initial: boolean) {
     }
     series.setData(
       ordered.map((r) => {
-        const v = r[c];
+        const v = plotValue(r[c]);
         const time = toTime(r[colDate] as number);
-        return typeof v === 'number' && Number.isFinite(v) ? { time, value: v } : { time };
+        return v !== undefined ? { time, value: v } : { time };
       }),
     );
     indicatorSeries.push({ key, pane: paneName, paneIndex, color, col: c, series });
