@@ -949,6 +949,47 @@ def test_backtest_one(default_conf, mocker, testdatadir) -> None:
     assert unique_currencies["UNITTEST"] == 55
 
 
+def test_backtest_sub_window(default_conf, mocker, testdatadir) -> None:
+    # backtest() on a window inside the loaded data must only trade that window
+    default_conf["use_exit_signal"] = False
+    default_conf["max_open_trades"] = 10
+    default_conf["runmode"] = RunMode.BACKTEST
+
+    patch_exchange(mocker)
+    mocker.patch(f"{EXMS}.get_min_pair_stake_amount", return_value=0.00001)
+    mocker.patch(f"{EXMS}.get_max_pair_stake_amount", return_value=float("inf"))
+    mocker.patch(f"{EXMS}.get_pair_base_currency", lambda _, x: x.split("/")[0])
+    backtesting = Backtesting(default_conf)
+    backtesting._set_strategy(backtesting.strategylist[0])
+    pair = "UNITTEST/BTC"
+    timerange = TimeRange("date", None, 1517227800, 0)
+    data = history.load_data(datadir=testdatadir, timeframe="5m", pairs=[pair], timerange=timerange)
+    processed = backtesting.strategy.advise_all_indicators(data)
+    min_date, max_date = get_timerange(processed)
+
+    full = backtesting.backtest(
+        processed=deepcopy(processed), start_date=min_date, end_date=max_date
+    )["results"]
+    assert len(full) == 2
+    # callbacks see the last closed candle, one before the current one
+    df, _ = backtesting.dataprovider.get_analyzed_dataframe(pair, "5m")
+    assert df.iloc[-1]["date"] == max_date - timedelta(minutes=5)
+
+    # window holds only the second trade
+    start, end = dt_utc(2018, 1, 30, 0, 0), dt_utc(2018, 1, 30, 4, 30)
+    window = backtesting.backtest(processed=deepcopy(processed), start_date=start, end_date=end)[
+        "results"
+    ]
+    cols = ["open_date", "close_date", "open_rate", "close_rate", "exit_reason", "profit_abs"]
+    pd.testing.assert_frame_equal(
+        window[cols].reset_index(drop=True), full.iloc[[1]][cols].reset_index(drop=True)
+    )
+    # callbacks stop at the window end, not the loaded data end
+    assert backtesting._row_offset[pair] > 0
+    df, _ = backtesting.dataprovider.get_analyzed_dataframe(pair, "5m")
+    assert df.iloc[-1]["date"] == end - timedelta(minutes=5)
+
+
 @pytest.mark.parametrize("use_detail", [True, False])
 def test_backtest_one_detail(default_conf_usdt, mocker, testdatadir, use_detail) -> None:
     default_conf_usdt["use_exit_signal"] = False

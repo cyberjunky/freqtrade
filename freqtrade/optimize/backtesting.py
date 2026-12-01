@@ -284,6 +284,7 @@ class Backtesting:
         else:
             self.timeframe_detail_td = timedelta(seconds=0)
         self.detail_data: dict[str, DataFrame] = {}
+        self._row_offset: dict[str, int] = {}
         self.futures_data: dict[str, DataFrame] = {}
 
     def init_backtest(self):
@@ -500,7 +501,9 @@ class Backtesting:
             self.abort = False
             raise DependencyException("Stop requested")
 
-    def _get_ohlcv_as_lists(self, processed: dict[str, DataFrame]) -> dict[str, tuple]:
+    def _get_ohlcv_as_lists(
+        self, processed: dict[str, DataFrame], start_date: datetime, end_date: datetime
+    ) -> dict[str, tuple]:
         """
         Helper function to convert a processed dataframes into lists for performance reasons.
 
@@ -508,9 +511,12 @@ class Backtesting:
 
         :param processed: a processed dictionary with format {pair, data}, which gets cleared to
         optimize memory usage!
+        :param start_date: backtest window start - earlier rows are dropped
+        :param end_date: backtest window end - later rows are dropped
         """
 
         data: dict = {}
+        self._row_offset.clear()
         self._set_progress_step(BacktestState.CONVERT, len(processed))
 
         # Create dict with data
@@ -525,9 +531,18 @@ class Backtesting:
             )
 
             # Trim startup period from analyzed dataframe
-            df_analyzed = processed[pair] = pair_data = trim_dataframe(
+            df_analyzed = trim_dataframe(
                 df_analyzed, self.timerange, startup_candles=self.required_startup
             )
+            # Restrict to the backtest window, which can be shorter than the loaded timerange.
+            # The row offset keeps the dataprovider's candle index aligned.
+            dates = df_analyzed["date"]
+            first = dates.searchsorted(start_date)
+            last = dates.searchsorted(end_date, side="right")
+            if first or last < len(dates):
+                df_analyzed = df_analyzed.iloc[first:last]
+            self._row_offset[pair] = first
+            processed[pair] = pair_data = df_analyzed
 
             # Create a copy of the dataframe before shifting, that way the entry signal/tag
             # remains on the correct candle for callbacks.
@@ -1729,7 +1744,7 @@ class Backtesting:
                     indexes[pair] = row_index
                     is_last_row = current_time == end_date
                     self.dataprovider._set_dataframe_max_index(
-                        pair, self.required_startup + row_index
+                        pair, self.required_startup + self._row_offset.get(pair, 0) + row_index
                     )
                     trade_dir = self.check_for_trade_entry(row)
                     pair_tradedir_cache[pair] = trade_dir
@@ -1817,7 +1832,7 @@ class Backtesting:
         self.wallets.update()
         # Use dict of lists with data for performance
         # (looping lists is a lot faster than pandas DataFrames)
-        data: dict = self._get_ohlcv_as_lists(processed)
+        data: dict = self._get_ohlcv_as_lists(processed, start_date, end_date)
 
         # Loop timerange and get candle for each pair at that point in time
         for (
