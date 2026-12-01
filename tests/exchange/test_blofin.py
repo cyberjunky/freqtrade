@@ -127,6 +127,12 @@ def test_blofin_ccxt_config_futures_pins_swap(default_conf, mocker):
     assert cfg["options"]["defaultType"] == "swap"
 
 
+def test_blofin_ccxt_config_spot_pins_spot(default_conf, mocker):
+    default_conf["trading_mode"] = "spot"
+    exchange = get_patched_exchange(mocker, default_conf, exchange="blofin")
+    assert exchange._ccxt_config["options"]["defaultType"] == "spot"
+
+
 # ─── _get_params ─────────────────────────────────────────────────────────
 
 
@@ -230,12 +236,15 @@ def test_blofin_lev_prep_accept_fail_swallows(default_conf, mocker):
 
 def test_blofin_fetch_order_finds_in_open(default_conf, mocker, limit_order):
     default_conf["dry_run"] = False
+    default_conf["trading_mode"] = TradingMode.FUTURES
+    default_conf["margin_mode"] = MarginMode.ISOLATED
     api_mock = MagicMock()
     api_mock.fetch_open_orders = MagicMock(
         return_value=[{**limit_order["buy"], "id": "abc"}]
     )
     api_mock.fetch_closed_orders = MagicMock()
     exchange = get_patched_exchange(mocker, default_conf, exchange="blofin", api_mock=api_mock)
+    mocker.patch(f"{EXMS}.get_contract_size", return_value=1.0)
 
     order = exchange.fetch_order("abc", "BTC/USDT:USDT")
     assert order["id"] == "abc"
@@ -248,12 +257,15 @@ def test_blofin_fetch_order_finds_in_open(default_conf, mocker, limit_order):
 def test_blofin_fetch_order_falls_through_to_closed(default_conf, mocker, limit_order):
     """H3: orderId filter must be applied to the closed-orders query too."""
     default_conf["dry_run"] = False
+    default_conf["trading_mode"] = TradingMode.FUTURES
+    default_conf["margin_mode"] = MarginMode.ISOLATED
     api_mock = MagicMock()
     api_mock.fetch_open_orders = MagicMock(return_value=[])
     api_mock.fetch_closed_orders = MagicMock(
         return_value=[{**limit_order["buy"], "id": "abc"}]
     )
     exchange = get_patched_exchange(mocker, default_conf, exchange="blofin", api_mock=api_mock)
+    mocker.patch(f"{EXMS}.get_contract_size", return_value=1.0)
 
     order = exchange.fetch_order("abc", "BTC/USDT:USDT")
     assert order["id"] == "abc"
@@ -265,6 +277,8 @@ def test_blofin_fetch_order_falls_through_to_closed(default_conf, mocker, limit_
 
 def test_blofin_fetch_order_not_found_raises_retryable(default_conf, mocker):
     default_conf["dry_run"] = False
+    default_conf["trading_mode"] = TradingMode.FUTURES
+    default_conf["margin_mode"] = MarginMode.ISOLATED
     api_mock = MagicMock()
     api_mock.fetch_open_orders = MagicMock(return_value=[])
     api_mock.fetch_closed_orders = MagicMock(return_value=[])
@@ -275,6 +289,8 @@ def test_blofin_fetch_order_not_found_raises_retryable(default_conf, mocker):
 
 def test_blofin_fetch_order_invalid_raises_invalid_order(default_conf, mocker):
     default_conf["dry_run"] = False
+    default_conf["trading_mode"] = TradingMode.FUTURES
+    default_conf["margin_mode"] = MarginMode.ISOLATED
     api_mock = MagicMock()
     api_mock.fetch_open_orders = MagicMock(side_effect=ccxt.InvalidOrder("bad id"))
     exchange = get_patched_exchange(mocker, default_conf, exchange="blofin", api_mock=api_mock)
@@ -381,6 +397,8 @@ def test_blofin_extract_maint_margin_rate_synonyms(default_conf, mocker):
 
 def test_blofin_get_balances_defaults_to_swap(default_conf, mocker):
     default_conf["dry_run"] = False
+    default_conf["trading_mode"] = TradingMode.FUTURES
+    default_conf["margin_mode"] = MarginMode.ISOLATED
     api_mock = MagicMock()
     api_mock.fetch_balance = MagicMock(
         return_value={"USDT": {"free": 100.0}, "info": {}, "free": {}, "total": {}, "used": {}}
@@ -401,6 +419,8 @@ def test_blofin_get_balances_defaults_to_swap(default_conf, mocker):
 def test_blofin_get_balances_merges_caller_params(default_conf, mocker):
     """M3: caller-supplied params merge into defaults instead of being discarded."""
     default_conf["dry_run"] = False
+    default_conf["trading_mode"] = TradingMode.FUTURES
+    default_conf["margin_mode"] = MarginMode.ISOLATED
     api_mock = MagicMock()
     api_mock.fetch_balance = MagicMock(return_value={"USDT": {"free": 0.0}})
     exchange = get_patched_exchange(mocker, default_conf, exchange="blofin", api_mock=api_mock)
@@ -967,8 +987,8 @@ def test_blofin_liquidation_price_spot_rejected(default_conf, mocker):
 # ─── supported margin pairs ──────────────────────────────────────────────
 
 
-def test_blofin_only_supports_isolated_futures(default_conf, mocker):
-    """H1: cross-margin must NOT be advertised as supported."""
+def test_blofin_supports_isolated_futures_and_spot(default_conf, mocker):
+    """H1: cross-margin must NOT be advertised as supported; spot is (ccxt blofin-spot)."""
     # Don't let patch_exchange override the class-level supported-modes list.
     exchange = get_patched_exchange(
         mocker, default_conf, exchange="blofin", mock_supported_modes=False
@@ -976,7 +996,9 @@ def test_blofin_only_supports_isolated_futures(default_conf, mocker):
     pairs = exchange._supported_trading_mode_margin_pairs
     assert (TradingMode.FUTURES, MarginMode.ISOLATED) in pairs
     assert (TradingMode.FUTURES, MarginMode.CROSS) not in pairs
-    assert (TradingMode.SPOT, MarginMode.NONE) not in pairs
+    assert (TradingMode.SPOT, MarginMode.NONE) in pairs
+    # futures first: it stays the default for configs without trading_mode
+    assert pairs[0] == (TradingMode.FUTURES, MarginMode.ISOLATED)
 
 
 def test_blofin_order_cost_is_notional_not_margin(default_conf, mocker):
@@ -1025,9 +1047,10 @@ def test_blofin_order_cost_untouched_when_unfilled_or_spot(default_conf, mocker)
     default_conf["margin_mode"] = MarginMode.NONE
     exchange = get_patched_exchange(mocker, default_conf, exchange="blofin", api_mock=api_mock)
     mocker.patch(f"{EXMS}.get_contract_size", return_value=1.0)
-    filled = dict(order, filled=10.0, average=1.0, cost=5.0, status="closed")
-    api_mock.fetch_open_orders = MagicMock(return_value=[filled])
-    assert exchange.fetch_order("2", "ETH/USDT:USDT")["cost"] == 5.0
+    filled = dict(order, symbol="ETH/USDT", filled=10.0, average=1.0, cost=5.0, status="closed")
+    api_mock.fetch_order = MagicMock(return_value=filled)
+    type(api_mock).has = PropertyMock(return_value={"fetchOrder": True})
+    assert exchange.fetch_order("2", "ETH/USDT")["cost"] == 5.0
 
 
 def test_blofin_get_funding_fees_sums_account_funding_fees(default_conf, mocker):
@@ -1098,3 +1121,57 @@ def test_clamp_leverage(default_conf, mocker, exchange_name, leverage, max_lever
     """Leverage recorded on the trade (live, dry-run, backtest) is what the exchange applies."""
     exchange = get_patched_exchange(mocker, default_conf, exchange=exchange_name)
     assert exchange.clamp_leverage(leverage, max_leverage) == expected
+
+
+# ─── spot mode ───────────────────────────────────────────────────────────
+
+
+def test_blofin_get_balances_spot_uses_spot_account(default_conf, mocker):
+    default_conf["dry_run"] = False
+    api_mock = MagicMock()
+    api_mock.fetch_balance = MagicMock(return_value={"USDT": {"free": 300.0}, "info": {}})
+    exchange = get_patched_exchange(mocker, default_conf, exchange="blofin", api_mock=api_mock)
+    exchange.get_balances()
+    api_mock.fetch_balance.assert_called_once_with({"accountType": "spot"})
+
+
+def test_blofin_fetch_order_spot_uses_order_detail(default_conf, mocker, limit_order):
+    """Spot has a working order-detail endpoint: no open/closed list emulation."""
+    default_conf["dry_run"] = False
+    api_mock = MagicMock()
+    api_mock.fetch_order = MagicMock(return_value={**limit_order["buy"], "id": "abc"})
+    type(api_mock).has = PropertyMock(return_value={"fetchOrder": True})
+    api_mock.fetch_open_orders = MagicMock()
+    api_mock.fetch_closed_orders = MagicMock()
+    exchange = get_patched_exchange(mocker, default_conf, exchange="blofin", api_mock=api_mock)
+    order = exchange.fetch_order("abc", "ETH/BTC")
+    assert order["id"] == "abc"
+    assert api_mock.fetch_order.call_count == 1
+    api_mock.fetch_open_orders.assert_not_called()
+    api_mock.fetch_closed_orders.assert_not_called()
+
+
+async def test_blofin_spot_candles_use_spot_endpoint(default_conf, mocker):
+    real = ccxt.blofin()
+    exchange = get_patched_exchange(mocker, default_conf, exchange="blofin")
+    exchange._api_async.safe_list = real.safe_list
+    exchange._api_async.safe_string = real.safe_string
+    exchange._api_async.timeframes = real.timeframes
+    exchange._api.market = lambda _pair: {"id": "BTC-USDT", "spot": True}
+    captured: dict = {}
+
+    async def fake_request(path, api="public", method="GET", params=None, *a, **k):
+        captured["path"] = path
+        captured["params"] = params
+        return {"code": "0", "data": [
+            ["1780000900000", "61000", "61100", "60900", "61050", "494536", "494.536", "30176523.3", "1"],
+        ]}
+
+    exchange._api_async.request = fake_request
+    _, _, _, data, _ = await exchange._async_get_candle_history(
+        "BTC/USDT", "15m", CandleType.SPOT, None, count=0
+    )
+    assert captured["path"] == "spot/market/candles"
+    assert captured["params"]["instType"] == "SPOT"
+    assert captured["params"]["instId"] == "BTC-USDT"
+    assert data == [[1780000900000, 61000.0, 61100.0, 60900.0, 61050.0, 494.536]]

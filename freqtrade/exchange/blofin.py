@@ -1,8 +1,9 @@
 """
 BloFin exchange adapter.
 
-BloFin is a perpetual-swap-only futures exchange. This module specialises the
-generic :class:`Exchange` for its quirks:
+BloFin offers perpetual swaps (futures mode) and spot. Spot needs a ccxt build
+with BloFin spot support (has['spot'] True, cyberjunky/ccxt blofin-spot). This
+module specialises the generic :class:`Exchange` for its quirks:
 
 * No native ``fetchOrder`` — emulated via open + closed order lookups.
 * No ``fetchLeverageTiers`` — tiers are derived from each market's metadata.
@@ -106,8 +107,9 @@ _patch_ccxt_blofin_has()
 class Blofin(Exchange):
     """BloFin exchange class.
 
-    Contains adjustments needed for Freqtrade to work with BloFin swap trading.
-    BloFin only supports perpetual swap markets (no spot, no margin).
+    Contains adjustments needed for Freqtrade to work with BloFin swap and spot
+    trading (no margin). Spot and swap share instrument ids (BTC-USDT); the ccxt
+    ``defaultType`` option picks which one an id resolves to.
 
     Cross-margin is offered by the exchange but intentionally not declared as
     supported here — our liquidation-price calculation only covers isolated
@@ -142,7 +144,9 @@ class Blofin(Exchange):
     }
 
     _supported_trading_mode_margin_pairs: list[tuple[TradingMode, MarginMode]] = [
+        # Futures stays first: it is the default when a config sets no trading_mode.
         (TradingMode.FUTURES, MarginMode.ISOLATED),
+        (TradingMode.SPOT, MarginMode.NONE),
     ]
 
     # Conservative default maintenance margin rate when BloFin's market metadata
@@ -168,6 +172,10 @@ class Blofin(Exchange):
         # but pinning it survives future ccxt default changes.
         if self.trading_mode == TradingMode.FUTURES:
             config["options"] = {"defaultType": "swap"}
+        elif self.trading_mode == TradingMode.SPOT:
+            # Spot ids equal swap ids (BTC-USDT): resolve them, the balance account
+            # and fetch_tickers to spot.
+            config["options"] = {"defaultType": "spot"}
         return deep_merge_dicts(config, super()._ccxt_config)
 
     @retrier
@@ -331,6 +339,10 @@ class Blofin(Exchange):
         if self._config["dry_run"]:
             return self.fetch_dry_run_order(order_id)
 
+        if self.trading_mode == TradingMode.SPOT:
+            # Spot has a working order-detail endpoint (spot/trade/order-detail).
+            return super().fetch_order(order_id, pair, params)
+
         filter_params = {"orderId": order_id}
 
         try:
@@ -467,7 +479,8 @@ class Blofin(Exchange):
         We default to ``swap`` so freqtrade sizes against true available margin.
         Caller-supplied params win (e.g. ``{'accountType': 'funding'}``).
         """
-        merged_params = {"accountType": "swap", **(params or {})}
+        default_account = "spot" if self.trading_mode == TradingMode.SPOT else "swap"
+        merged_params = {"accountType": default_account, **(params or {})}
         try:
             balances = self._api.fetch_balance(merged_params)
             balances.pop("info", None)
@@ -693,12 +706,18 @@ class Blofin(Exchange):
         index candles are ``[ts, o, h, l, c, confirm]`` (6 cols, no volume).
         """
         api = self._api_async
-        path = self._OHLCV_ENDPOINTS.get(candle_type, "market/candles")
+        market = self._api.market(pair)
         request: dict = {
-            "instId": self._api.market(pair)["id"],
+            "instId": market["id"],
             "bar": api.safe_string(api.timeframes, timeframe, timeframe),
             "limit": candle_limit,
         }
+        if market.get("spot"):
+            # Same row shape as swap candles; volCcy (col 6) is base volume for both.
+            path = "spot/market/candles"
+            request["instType"] = "SPOT"
+        else:
+            path = self._OHLCV_ENDPOINTS.get(candle_type, "market/candles")
         if since_ms is not None:
             one_call = candle_limit * timeframe_to_msecs(timeframe)
             request["after"] = since_ms + one_call
