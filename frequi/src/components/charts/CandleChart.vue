@@ -5,7 +5,8 @@
  * Main pane: candles, volume (own scale at the bottom of the pane) and the plot_config main_plot
  * indicators. One pane per plot_config subplot. Entry / exit signals and the trades are markers on
  * the candles; an open trade gets price lines for its entry, stop-loss, liquidation and (optional)
- * current rate. The legend top-left shows OHLCV and every indicator at the hovered candle.
+ * current rate. The legend top-left shows OHLCV and every indicator at the hovered candle;
+ * clicking an indicator (or a pane name) switches it off and on.
  *
  * Not drawn (no Lightweight Charts equivalent): fill_to areas between two indicators and the
  * strategy's plot annotations (mark areas).
@@ -78,6 +79,41 @@ interface IndicatorSeries {
   series: ISeriesApi<SeriesType>;
 }
 let indicatorSeries: IndicatorSeries[] = [];
+
+/** Indicators switched off in the legend, by name; kept in this browser. */
+const HIDDEN_KEY = 'ftChartHiddenIndicators';
+const hidden = ref(new Set<string>());
+try {
+  hidden.value = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || '[]') as string[]);
+} catch {
+  // no storage: everything visible
+}
+
+function setHidden(keys: string[], hide: boolean) {
+  for (const k of keys) {
+    if (hide) hidden.value.add(k);
+    else hidden.value.delete(k);
+  }
+  for (const s of indicatorSeries) {
+    if (keys.includes(s.key)) s.series.applyOptions({ visible: !hidden.value.has(s.key) });
+  }
+  try {
+    localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hidden.value]));
+  } catch {
+    // not kept, still applied
+  }
+}
+
+/** Click an indicator in the legend to switch it off or on. */
+function toggleIndicator(key: string) {
+  setHidden([key], !hidden.value.has(key));
+}
+
+/** Click a pane name to switch all its indicators off, or on if all are off. */
+function togglePane(pane: string) {
+  const keys = indicatorSeries.filter((s) => s.pane === pane).map((s) => s.key);
+  setHidden(keys, !keys.every((k) => hidden.value.has(k)));
+}
 
 /** Legend content (top-left), for the hovered candle or the last one. */
 interface LegendRow {
@@ -390,6 +426,7 @@ function buildSeries(initial: boolean) {
         return v !== undefined ? { time, value: v } : { time };
       }),
     );
+    if (hidden.value.has(key)) series.applyOptions({ visible: false });
     indicatorSeries.push({ key, pane: paneName, paneIndex, color, col: c, series });
   };
 
@@ -732,7 +769,14 @@ watch(
         :key="p.pane"
         class="ft-tvchart-legend-pane"
       >
-        <span v-for="it in p.items" :key="it.name" class="ft-tvchart-legend-item">
+        <span
+          v-for="it in p.items"
+          :key="it.name"
+          class="ft-tvchart-legend-item"
+          :class="{ 'is-hidden': hidden.has(it.name) }"
+          :title="hidden.has(it.name) ? 'Show' : 'Hide'"
+          @click="toggleIndicator(it.name)"
+        >
           <i :style="{ background: it.color }" />{{ it.name }} <b>{{ it.value }}</b>
         </span>
       </div>
@@ -745,8 +789,20 @@ watch(
         :style="{ top: `${p.top + 2}px` }"
       >
         <div class="ft-tvchart-legend-pane">
-          <span class="ft-tvchart-legend-pane-name">{{ p.pane }}</span>
-          <span v-for="it in p.items" :key="it.name" class="ft-tvchart-legend-item">
+          <span
+            class="ft-tvchart-legend-pane-name"
+            title="Hide / show all in this pane"
+            @click="togglePane(p.pane)"
+            >{{ p.pane }}</span
+          >
+          <span
+            v-for="it in p.items"
+            :key="it.name"
+            class="ft-tvchart-legend-item"
+            :class="{ 'is-hidden': hidden.has(it.name) }"
+            :title="hidden.has(it.name) ? 'Show' : 'Hide'"
+            @click="toggleIndicator(it.name)"
+          >
             <i :style="{ background: it.color }" />{{ it.name }} <b>{{ it.value }}</b>
           </span>
         </div>
@@ -801,6 +857,17 @@ watch(
 }
 .ft-tvchart-legend-pane-name {
   opacity: 0.6;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.ft-tvchart-legend-item {
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+}
+.ft-tvchart-legend-item.is-hidden {
+  opacity: 0.4;
+  text-decoration: line-through;
 }
 .ft-tvchart-legend-item i {
   display: inline-block;

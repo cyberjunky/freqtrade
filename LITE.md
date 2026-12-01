@@ -299,6 +299,12 @@ of the end-to-end tests.
   at the hovered candle. `main_plot` and subplot series are drawn as line, bar (histogram) or
   scatter; `width` and `opacity` are honoured. Boolean columns (signal and filter flags) are
   plotted as 1 / 0, as the ECharts chart did; at first the new chart skipped them silently.
+- Click an indicator in a legend to switch it off or on, or a pane's name for all its indicators;
+  the choice is kept in the browser.
+- Each bot's chart uses its own strategy's `plot_config` by default: the plot-config selector's
+  first entry, `strategy`. A saved plot config is used only when picked by name (before, a saved
+  `default` config won for every bot, so a config made for one strategy left the others empty).
+  Editing `strategy` and saving stores the result as a new config, `custom`.
 - Entry and exit signals are markers with their tags. Trades are markers at the fill price (entry,
   adjustments, exit with its profit); an open trade gets price lines for entry, stop-loss,
   liquidation and the current rate.

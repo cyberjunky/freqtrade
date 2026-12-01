@@ -2,6 +2,8 @@ import type { PlotConfig, PlotConfigStorage } from '@/types';
 import { EMPTY_PLOTCONFIG } from '@/types';
 
 const FT_PLOT_CONFIG_KEY = 'ftPlotConfig';
+/** Selector entry for the active bot's own strategy plot_config - the default. */
+export const STRATEGY_PLOT_CONFIG = 'strategy';
 
 function isEmptyPlotConfig(pc: PlotConfig): boolean {
   return (
@@ -32,21 +34,25 @@ export const usePlotConfigStore = defineStore('plotConfig', {
   state: () => {
     return {
       customPlotConfigs: {} as PlotConfigStorage,
-      plotConfigName: 'default',
+      plotConfigName: STRATEGY_PLOT_CONFIG,
+      strategyDefaultApplied: false,
       isEditing: false,
       editablePlotConfig: { ...EMPTY_PLOTCONFIG } as PlotConfig,
     };
   },
   getters: {
-    availablePlotConfigNames: (state) => Object.keys(state.customPlotConfigs),
+    availablePlotConfigNames: (state) => [
+      STRATEGY_PLOT_CONFIG,
+      ...Object.keys(state.customPlotConfigs).filter((n) => n !== STRATEGY_PLOT_CONFIG),
+    ],
     plotConfig: (state): PlotConfig => {
       if (state.isEditing) return state.editablePlotConfig;
       const own = state.customPlotConfigs[state.plotConfigName];
-      if (own && !isEmptyPlotConfig(own)) return own;
-      // Nothing set up yet: show what the strategy ships.
+      // A saved config only when picked by name; otherwise each bot's own strategy config.
+      if (state.plotConfigName !== STRATEGY_PLOT_CONFIG && own) return own;
       const fromStrategy = useBotStore().activeBotorUndefined?.strategyPlotConfig;
       if (fromStrategy && !isEmptyPlotConfig(fromStrategy)) return fromStrategy;
-      return own || deepClone(EMPTY_PLOTCONFIG);
+      return deepClone(EMPTY_PLOTCONFIG);
     },
     usedColumns() {
       return plotConfigColumns(this.plotConfig as unknown as PlotConfig);
@@ -54,18 +60,19 @@ export const usePlotConfigStore = defineStore('plotConfig', {
   },
   actions: {
     saveCustomPlotConfig(name: string, plotConfig: PlotConfig) {
+      // The strategy entry is read-only: an edit of it is saved as a custom config.
+      if (name === STRATEGY_PLOT_CONFIG) name = 'custom';
       // This will autosave to storage due to pinia-persist
       this.customPlotConfigs[name] = plotConfig;
+      this.plotConfigName = name;
     },
     deletePlotConfig(plotConfigName: string) {
+      if (plotConfigName === STRATEGY_PLOT_CONFIG) return;
       delete this.customPlotConfigs[plotConfigName];
-      if (this.plotConfigName === plotConfigName) {
-        const configName = this.availablePlotConfigNames[this.availablePlotConfigNames.length - 1];
-        if (!configName) return;
-        this.plotConfigName = configName;
-      }
+      if (this.plotConfigName === plotConfigName) this.plotConfigName = STRATEGY_PLOT_CONFIG;
     },
     renamePlotConfig(oldName: string, newName: string) {
+      if (oldName === STRATEGY_PLOT_CONFIG || newName === STRATEGY_PLOT_CONFIG) return;
       const oldConfig = this.customPlotConfigs[oldName];
       if (!oldConfig) return;
       this.customPlotConfigs[newName] = oldConfig;
@@ -84,7 +91,11 @@ export const usePlotConfigStore = defineStore('plotConfig', {
       }
 
       if (this.isEditing) {
-        const oldConfig = this.customPlotConfigs[this.plotConfigName];
+        const strategy = useBotStore().activeBotorUndefined?.strategyPlotConfig;
+        const oldConfig =
+          this.plotConfigName === STRATEGY_PLOT_CONFIG
+            ? strategy
+            : this.customPlotConfigs[this.plotConfigName];
         if (!oldConfig) return;
         this.editablePlotConfig = deepClone(oldConfig);
       }
@@ -99,8 +110,13 @@ export const usePlotConfigStore = defineStore('plotConfig', {
   },
   persist: {
     key: FT_PLOT_CONFIG_KEY,
-    pick: ['plotConfigName', 'customPlotConfigs'],
+    pick: ['plotConfigName', 'customPlotConfigs', 'strategyDefaultApplied'],
     afterHydrate: (context) => {
+      // Once: the strategy config becomes the default, also where 'default' was selected.
+      if (!context.store.strategyDefaultApplied) {
+        context.store.plotConfigName = STRATEGY_PLOT_CONFIG;
+        context.store.strategyDefaultApplied = true;
+      }
       // Ensure default plot config exists
       if (Object.keys(context.store.customPlotConfigs).length === 0) {
         console.log('Initialized plotconfig');

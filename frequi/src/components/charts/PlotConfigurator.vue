@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { IndicatorConfig, PlotConfig } from '@/types';
+import { STRATEGY_PLOT_CONFIG } from '@/stores/plotConfig';
 
 const props = withDefaults(
   defineProps<{
@@ -159,8 +160,10 @@ function renameSubplot(oldName: string, newName: string) {
 function loadPlotConfig() {
   // Reset from store
   const existingConf = plotStore.customPlotConfigs[plotStore.plotConfigName];
-  if (existingConf) {
+  if (existingConf && plotStore.plotConfigName !== STRATEGY_PLOT_CONFIG) {
     plotStore.editablePlotConfig = deepClone(existingConf);
+  } else {
+    plotStore.editablePlotConfig = deepClone(plotStore.plotConfig);
   }
 }
 

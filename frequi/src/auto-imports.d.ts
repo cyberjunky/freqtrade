@@ -15,6 +15,7 @@ declare global {
   const ROUND_DOWN: typeof import('./utils/roundTimeframe').ROUND_DOWN
   const ROUND_UP: typeof import('./utils/roundTimeframe').ROUND_UP
   const STALE_AFTER_MS: typeof import('./composables/botInfo').STALE_AFTER_MS
+  const STRATEGY_PLOT_CONFIG: typeof import('./stores/plotConfig').STRATEGY_PLOT_CONFIG
   const THEME_MODES: typeof import('./composables/theme').THEME_MODES
   const TOOLTIP_BASE_RICH: typeof import('./utils/charts/candleTooltip').TOOLTIP_BASE_RICH
   const TradeLayout: typeof import('./stores/layout').TradeLayout
@@ -479,6 +480,7 @@ declare module 'vue' {
     readonly ROUND_DOWN: UnwrapRef<typeof import('./utils/roundTimeframe')['ROUND_DOWN']>
     readonly ROUND_UP: UnwrapRef<typeof import('./utils/roundTimeframe')['ROUND_UP']>
     readonly STALE_AFTER_MS: UnwrapRef<typeof import('./composables/botInfo')['STALE_AFTER_MS']>
+    readonly STRATEGY_PLOT_CONFIG: UnwrapRef<typeof import('./stores/plotConfig')['STRATEGY_PLOT_CONFIG']>
     readonly THEME_MODES: UnwrapRef<typeof import('./composables/theme')['THEME_MODES']>
     readonly acceptHMRUpdate: UnwrapRef<typeof import('pinia')['acceptHMRUpdate']>
     readonly appendCurrentPriceLine: UnwrapRef<typeof import('./utils/charts/tradeChartData')['appendCurrentPriceLine']>
