@@ -279,6 +279,42 @@ has FreqAI).
 **Not verified:** the UI against a real running bot. All checks and screenshots used the mocked API
 of the end-to-end tests.
 
+**Candle chart (TradingView Lightweight Charts 5.3).** Replaces the ECharts candle chart
+(`55a0ff1b0`):
+
+- A real price scale with the last price, crosshair price and time labels, a TradingView-style time
+  axis, and volume coloured per candle.
+- The `plot_config` subplots get their own panes (resizable), each with a legend showing the values
+  at the hovered candle. `main_plot` and subplot series are drawn as line, bar (histogram) or
+  scatter; `width` and `opacity` are honoured.
+- Entry and exit signals are markers with their tags. Trades are markers at the fill price (entry,
+  adjustments, exit with its profit); an open trade gets price lines for entry, stop-loss,
+  liquidation and the current rate.
+- UTC or local time, price scale left or right, Heikin Ashi, up/down colours, dark and light theme,
+  jump to a trade.
+- Not drawn: `fill_to` areas and plot annotations (no equivalent in the library).
+- The candles are fetched again when the strategy's plot config needs other columns. It arrives
+  after the first candle request, so its indicators used to be missing until a manual refresh.
+
+**From the Home Assistant app 0.2.x** (`dec85eb7a`):
+
+- **Leverage:** a Leverage column (amber from 5x, red from 10x), the position (stake × leverage)
+  under the stake, and for open trades the liquidation price with its distance from the current
+  price. A Leverage tile on a futures bot's summary and on the overview: average and highest
+  leverage, total position and the nearest liquidation.
+- A profit bar in each open trade; win rate per pair and per entry tag, with a bar.
+- Empty open trades say why: watching for an entry, paused, stopped, reloading or not reachable. A
+  stopped bot with open trades gets a red notice (nothing manages them).
+- A bot's page has a line with the API, the age of the data and the WebSocket state; it opens to
+  the exact times, and opens by itself when the data is stale.
+- Overview notices, one per kind of trouble (login, offline, no updates, stopped with open trades);
+  past 3 bots the rest is counted.
+- From 6 bots on: a filter under every column of the bots table (text, or `>0`, `<=5`, `10..50` on
+  numbers) and saved views (search, filters, sort) in the browser. The tiles and charts follow the
+  bots that are left.
+- Tiles: long amounts shrink instead of being cut off, captions wrap, and an incomplete last row
+  no longer shows a block of divider colour.
+
 ---
 
 ## 7. Bot comparison ✅
